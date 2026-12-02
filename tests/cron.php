@@ -67,18 +67,64 @@ function check(bool $ok, string $message): void
     fwrite(STDERR, "FAIL $message\n");
 }
 
+final class CronItem
+{
+    public mixed $value = null;
+
+    public function __construct(public string $key, public bool $hit)
+    {
+    }
+
+    public function isHit(): bool
+    {
+        return $this->hit;
+    }
+
+    public function get(): mixed
+    {
+        return $this->value;
+    }
+
+    public function set(mixed $value): static
+    {
+        $this->value = $value;
+
+        return $this;
+    }
+
+    public function expiresAfter(int $seconds): static
+    {
+        return $this;
+    }
+}
+
+/**
+ * The PSR-6 calls FOSSBilling's Symfony pool answers. tests/BalanceCacheTest.php runs the real adapters.
+ */
 final class CronCache
 {
     public array $data = [];
 
-    public function get(string $key): mixed
+    public function getItem(string $key): CronItem
     {
-        return $this->data[$key] ?? null;
+        $item = new CronItem($key, array_key_exists($key, $this->data));
+        $item->value = $this->data[$key] ?? null;
+
+        return $item;
     }
 
-    public function set(string $key, mixed $value, int $ttl): void
+    public function save(CronItem $item): bool
     {
-        $this->data[$key] = $value;
+        $this->data[$item->key] = $item->value;
+
+        return true;
+    }
+
+    public function deleteItem(string $key): bool
+    {
+        unset($this->data[$key]);
+
+        return true;
     }
 }
 

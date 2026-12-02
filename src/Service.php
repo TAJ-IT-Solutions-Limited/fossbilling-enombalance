@@ -20,9 +20,16 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
 
     private EnomBalanceSource $source;
 
-    public function __construct(?EnomBalanceSource $source = null)
+    /** @var \Closure(): \DateTimeImmutable */
+    private \Closure $clock;
+
+    /**
+     * @param (\Closure(): \DateTimeImmutable)|null $clock
+     */
+    public function __construct(?EnomBalanceSource $source = null, ?\Closure $clock = null)
     {
         $this->source = $source ?? new EnomBalanceSource();
+        $this->clock = $clock ?? static fn (): \DateTimeImmutable => new \DateTimeImmutable('now');
     }
 
     public function setDi(\Pimple\Container $di): void
@@ -71,12 +78,11 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             return;
         }
         $store = new BalanceCache($this->di['cache']);
-        if ($store->locked('enombalance.cron')) {
+        if ($store->locked('enombalance.cron') || !$store->lock('enombalance.cron', 3600)) {
             return;
         }
-        $store->lock('enombalance.cron', 3600);
-        $now = new \DateTimeImmutable('now');
-        $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, fn (): array => $this->freshCard($now));
+        $now = ($this->clock)();
+        $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, fn (): array => $this->freshCard($now, $store));
     }
 
     /**
@@ -98,23 +104,22 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     public function card(bool $refresh = false, ?int $staffId = null): array
     {
         $this->assertManage();
-        $now = new \DateTimeImmutable('now');
+        $now = ($this->clock)();
         $store = new BalanceCache($this->di['cache']);
         if (!$refresh) {
-            [$cached] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, fn (): array => $this->freshCard($now));
+            [$cached] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, fn (): array => $this->freshCard($now, $store));
 
             return $cached;
         }
         $lock = RefreshLock::key($staffId);
-        if ($store->locked($lock)) {
-            $cached = $this->cacheGet('enombalance.card');
+        if ($store->locked($lock) || !$store->lock($lock, 60)) {
+            $cached = $store->get('enombalance.card');
 
             return RefreshLock::inProgress(is_array($cached) ? $cached : null);
         }
 
-        $card = $this->freshCard($now);
-        $this->cacheSet('enombalance.card', $card, BalanceCard::CACHE_SECONDS);
-        $this->cacheSet($lock, '1', 60);
+        $card = $this->freshCard($now, $store);
+        $store->put('enombalance.card', $card, BalanceCard::CACHE_SECONDS);
 
         return $card;
     }
@@ -144,15 +149,20 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     /**
      * @return array<string, mixed>
      */
-    private function freshCard(\DateTimeImmutable $now): array
+    private function freshCard(\DateTimeImmutable $now, BalanceCache $store): array
     {
         $card = BalanceCard::fromResult($this->readBalance(), $this->locale(), $now);
         $threshold = $this->threshold();
         $card = BalanceCard::applyThreshold($card, $threshold);
         $alertKey = 'enombalance.alert.' . $now->format('Y-m-d');
-        if (BalanceCard::shouldAlert($threshold, $card, $this->cacheGet($alertKey) ? $now->format('Y-m-d') : null, $now)) {
-            $this->notifyLowBalance($card);
-            $this->cacheSet($alertKey, '1', 172800);
+        if (BalanceCard::shouldAlert($threshold, $card, $store->locked($alertKey) ? $now->format('Y-m-d') : null, $now)) {
+            // The day marker is stored before the email. If it cannot be stored, no email is sent,
+            // so a broken cache cannot send the alert on every run.
+            if ($store->lock($alertKey, 172800)) {
+                $this->notifyLowBalance($card);
+            } elseif (isset($this->di['logger'])) {
+                $this->di['logger']->warning('Enom balance alert was not sent');
+            }
         }
 
         return $card;
@@ -225,33 +235,6 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             if (isset($this->di['logger'])) {
                 $this->di['logger']->warning('Enom balance alert was not sent');
             }
-        }
-    }
-
-    private function cacheGet(string $key): mixed
-    {
-        try {
-            $cache = $this->di['cache'] ?? null;
-            if (!is_object($cache) || !method_exists($cache, 'get')) {
-                return null;
-            }
-
-            return $cache->get($key);
-        } catch (\Throwable $e) {
-            return null;
-        }
-    }
-
-    private function cacheSet(string $key, mixed $value, int $ttl): void
-    {
-        try {
-            $cache = $this->di['cache'] ?? null;
-            if (!is_object($cache) || !method_exists($cache, 'set')) {
-                return;
-            }
-            $cache->set($key, $value, $ttl);
-        } catch (\Throwable $e) {
-            return;
         }
     }
 }

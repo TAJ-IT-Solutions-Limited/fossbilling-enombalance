@@ -87,28 +87,15 @@ final class BalanceCardTest extends TestCase
 
     public function testCacheMissLoadsOnceAndTheNextReadHits(): void
     {
-        $cache = new class {
-            public array $data = [];
-            public int $loads = 0;
-
-            public function get(string $key): mixed
-            {
-                return $this->data[$key] ?? null;
-            }
-
-            public function set(string $key, mixed $value, int $ttl): void
-            {
-                $this->data[$key] = $value;
-            }
-        };
-        $store = new BalanceCache($cache);
-        [$first, $hit] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, function () use ($cache): array {
-            $cache->loads++;
+        $store = new BalanceCache(new \Symfony\Component\Cache\Adapter\ArrayAdapter());
+        $loads = 0;
+        [$first, $hit] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, function () use (&$loads): array {
+            $loads++;
 
             return ['state' => 'ok'];
         });
-        [$second, $again] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, function () use ($cache): array {
-            $cache->loads++;
+        [$second, $again] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, function () use (&$loads): array {
+            $loads++;
 
             return ['state' => 'fresh'];
         });
@@ -116,7 +103,7 @@ final class BalanceCardTest extends TestCase
         self::assertFalse($hit);
         self::assertTrue($again);
         self::assertSame($first, $second);
-        self::assertSame(1, $cache->loads);
+        self::assertSame(1, $loads);
         self::assertSame(900, BalanceCard::CACHE_SECONDS);
     }
 
