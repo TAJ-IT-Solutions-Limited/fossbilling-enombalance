@@ -8,6 +8,8 @@ The card is rendered in the `admin.theme.content.before` slot, which is the top 
 
 The module does not ask for an API token. It loads the existing Enom `TldRegistrar` through Servicedomain and calls `testApi()`, which sends `GetBalance` only. The parsed card is cached for 15 minutes. Refresh is limited to one call per staff member per minute. A low-balance threshold sends one email per calendar day to the company address, not the cron account. The admin cron checks that balance at most once an hour through the same cache. Opening the dashboard can send the same daily email. A mail failure does not break the page.
 
+The card, the refresh limit, the hourly cron gate and the daily alert marker are kept in the FOSSBilling cache (`$di['cache']`, a Symfony PSR-6 pool in 0.8.9). The day marker is stored before the email is sent. If the cache cannot store it, no email is sent. Clearing the FOSSBilling cache resets all four, so the next page load or cron run reads Enom again and can send that day's alert once more. 1.0.0 called `get($key)` and `set()`, which the 0.8.9 pool does not have, so nothing was cached; 1.0.1 fixes that.
+
 Copy is English and Arabic. A failure says "Could not read Enom balance" and redacts credential-like text.
 
 ## Price sync
@@ -61,4 +63,3 @@ This repository stays private until Simon says to publish.
 ## Limitations
 
 - The price sync page is English, like the settings page. The balance card is English and Arabic.
-- The balance cache uses `get($key)` and `set()`. The FOSSBilling 0.8.9 cache is a Symfony cache that needs a callback, so the 15-minute card cache, the refresh limit and the hourly cron gate do not hold there. This is unchanged from 1.0.0. The price sync uses database locks and its own run log instead.

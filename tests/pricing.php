@@ -278,34 +278,67 @@ final class PricingAdapter
     }
 }
 
+final class PricingCacheItem
+{
+    public mixed $value = null;
+    public ?int $ttl = null;
+
+    public function __construct(public string $key, private bool $hit)
+    {
+    }
+
+    public function isHit(): bool
+    {
+        return $this->hit;
+    }
+
+    public function get(): mixed
+    {
+        return $this->value;
+    }
+
+    public function set(mixed $value): static
+    {
+        $this->value = $value;
+
+        return $this;
+    }
+
+    public function expiresAfter(int $seconds): static
+    {
+        $this->ttl = $seconds;
+
+        return $this;
+    }
+}
+
+/**
+ * The PSR-6 calls FOSSBilling's Symfony pool answers. tests/BalanceCacheTest.php runs the real adapters.
+ */
 final class PricingCache
 {
     public array $items = [];
     public int $builds = 0;
     public ?int $ttl = null;
 
-    public function get(string $key, callable $callback): mixed
+    public function getItem(string $key): PricingCacheItem
     {
-        if (!array_key_exists($key, $this->items)) {
-            ++$this->builds;
-            $cache = $this;
-            $item = new class($cache) {
-                public function __construct(private PricingCache $cache)
-                {
-                }
+        $item = new PricingCacheItem($key, array_key_exists($key, $this->items));
+        $item->value = $this->items[$key] ?? null;
 
-                public function expiresAfter(int $seconds): void
-                {
-                    $this->cache->ttl = $seconds;
-                }
-            };
-            $this->items[$key] = $callback($item);
-        }
-
-        return $this->items[$key];
+        return $item;
     }
 
-    public function delete(string $key): bool
+    public function save(PricingCacheItem $item): bool
+    {
+        ++$this->builds;
+        $this->ttl = $item->ttl;
+        $this->items[$item->key] = $item->value;
+
+        return true;
+    }
+
+    public function deleteItem(string $key): bool
     {
         unset($this->items[$key]);
 
