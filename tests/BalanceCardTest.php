@@ -156,7 +156,17 @@ final class BalanceCardTest extends TestCase
         $service = file_get_contents(dirname(__DIR__) . '/src/Service.php');
         self::assertIsString($api);
         self::assertIsString($service);
-        self::assertSame(3, substr_count($api, "checkPermissions('enombalance', 'manage')"));
+        $methods = preg_split('/\n    (?:public|private) function /', $api) ?: [];
+        array_shift($methods);
+        foreach ($methods as $method) {
+            $name = strtok($method, '(');
+            if (in_array($name, ['card', 'requireCsrf', 'saveConfig'], true)) {
+                continue;
+            }
+            self::assertStringContainsString("checkPermissions('enombalance', 'manage')", $method, (string) $name);
+        }
+        self::assertSame(8, substr_count($api, "checkPermissions('enombalance', 'manage')"));
+        self::assertSame(2, substr_count($api, '$this->requireCsrf();'));
         self::assertStringContainsString("'manage' => []", $service);
         self::assertStringContainsString("'manage_settings' => []", $service);
     }
