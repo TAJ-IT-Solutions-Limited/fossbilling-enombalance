@@ -25,9 +25,10 @@ final class PriceDiff
      * @param list<array{id: int, tld: string, enom: bool, active: bool, price: array<string, float>}> $billing
      * @param array{code: string, rate: float} $currency rate converts one USD into the default currency
      * @param list<string> $extraBlocklist
+     * @param int $registrarId the Enom TldRegistrar id the rows are written to
      * @return array{rows: list<array<string, mixed>>, summary: array<string, int>, fingerprint: string, currency: array{code: string, rate: float}}
      */
-    public static function build(array $enom, array $billing, array $currency, array $extraBlocklist = []): array
+    public static function build(array $enom, array $billing, array $currency, array $extraBlocklist = [], int $registrarId = 0): array
     {
         $rows = [];
         $unchanged = 0;
@@ -66,6 +67,10 @@ final class PriceDiff
         }
 
         usort($rows, static fn (array $a, array $b): int => [$a['tld']] <=> [$b['tld']]);
+        foreach ($rows as &$row) {
+            $row['registrar_id'] = $registrarId;
+        }
+        unset($row);
         $summary = ['add' => 0, 'update' => 0, 'disable' => 0, 'skip' => 0, 'report' => 0, 'ready' => 0, 'confirm' => 0, 'blocked' => 0, 'unchanged' => $unchanged];
         foreach ($rows as $row) {
             ++$summary[$row['action']];
@@ -94,7 +99,7 @@ final class PriceDiff
                 return null;
             }
             $row = self::row($name, 'disable', self::CONFIRM, ['Enom no longer offers registration for this TLD']);
-            $row['fb_id'] = $current['id'];
+            $row = self::target($row, $current);
 
             return $row;
         }
@@ -102,7 +107,7 @@ final class PriceDiff
         $empty = self::emptyRetail($offer);
         if ($empty !== null) {
             $row = self::row($name, 'skip', self::BLOCKED, [$empty]);
-            $row['fb_id'] = $current['id'];
+            $row = self::target($row, $current);
 
             return $row;
         }
@@ -110,7 +115,7 @@ final class PriceDiff
         $fields = [];
         foreach (PriceSource::FIELDS as $field) {
             $old = round((float) $current['price'][$field], 2);
-            $new = self::convert((float) $offer['retail'][$field], $currency);
+            $new = self::finite(self::convert((float) $offer['retail'][$field], $currency));
             if ($old !== $new) {
                 $fields[$field] = ['old' => $old, 'new' => $new];
             }
@@ -119,7 +124,7 @@ final class PriceDiff
         $block = PriceRules::blockReason($name, self::maxCost($offer), $extra);
         if ($block !== null && $current['active']) {
             $row = self::row($name, 'report', self::BLOCKED, [$block . '. Active in FOSSBilling; review it manually']);
-            $row['fb_id'] = $current['id'];
+            $row = self::target($row, $current);
 
             return $row;
         }
@@ -127,7 +132,7 @@ final class PriceDiff
             return null;
         }
 
-        $reasons = self::safety($offer);
+        $reasons = array_merge(self::safety($offer), self::unusable($offer, $currency));
         if ($block !== null) {
             $reasons[] = $block;
         }
@@ -146,7 +151,7 @@ final class PriceDiff
         }
 
         $row = self::row($name, 'update', $status, $reasons);
-        $row['fb_id'] = $current['id'];
+        $row = self::target($row, $current);
         $row['fields'] = $fields;
         $row['retail_usd'] = $offer['retail'];
         $row['cost_usd'] = $offer['cost'];
@@ -166,16 +171,18 @@ final class PriceDiff
         if ($empty !== null) {
             return self::row($name, 'skip', self::BLOCKED, [$empty]);
         }
-        $reasons = self::safety($offer);
+        $reasons = array_merge(self::safety($offer), self::unusable($offer, $currency));
         $block = PriceRules::blockReason($name, self::maxCost($offer), $extra);
         if ($block !== null) {
             $reasons[] = $block;
         }
         $fields = [];
         foreach (PriceSource::FIELDS as $field) {
-            $fields[$field] = ['old' => null, 'new' => self::convert((float) $offer['retail'][$field], $currency)];
+            $fields[$field] = ['old' => null, 'new' => self::finite(self::convert((float) $offer['retail'][$field], $currency))];
         }
         $row = self::row($name, 'add', $reasons === [] ? self::READY : self::BLOCKED, $reasons);
+        $row['fb_id'] = null;
+        $row['current'] = null;
         $row['fields'] = $fields;
         $row['retail_usd'] = $offer['retail'];
         $row['cost_usd'] = $offer['cost'];
@@ -233,6 +240,52 @@ final class PriceDiff
     }
 
     /**
+     * A converted price that rounds to zero or below, or overflows, is never written.
+     *
+     * @param array<string, mixed> $offer
+     * @param array{code: string, rate: float} $currency
+     * @return list<string>
+     */
+    private static function unusable(array $offer, array $currency): array
+    {
+        $reasons = [];
+        foreach (PriceSource::FIELDS as $field) {
+            $price = self::convert((float) $offer['retail'][$field], $currency);
+            if (!is_finite($price) || $price <= 0.0) {
+                $reasons[] = ucfirst($field) . ' price after conversion is zero or not a number';
+            }
+        }
+
+        return $reasons;
+    }
+
+    private static function finite(float $price): ?float
+    {
+        return is_finite($price) ? $price : null;
+    }
+
+    /**
+     * The FOSSBilling row and the values the preview was built from. Apply compares them
+     * with the locked row.
+     *
+     * @param array<string, mixed> $row
+     * @param array{id: int, tld: string, enom: bool, active: bool, price: array<string, float>} $current
+     * @return array<string, mixed>
+     */
+    private static function target(array $row, array $current): array
+    {
+        $row['fb_id'] = $current['id'];
+        $row['current'] = [
+            'register' => round((float) $current['price']['register'], 2),
+            'renew' => round((float) $current['price']['renew'], 2),
+            'transfer' => round((float) $current['price']['transfer'], 2),
+            'active' => (bool) $current['active'],
+        ];
+
+        return $row;
+    }
+
+    /**
      * @param array{code: string, rate: float} $currency
      */
     public static function convert(float $usd, array $currency): float
@@ -250,20 +303,40 @@ final class PriceDiff
     }
 
     /**
+     * Covers the whole write plan: every row with its target, the values it was built from,
+     * the new values and the terms of an add. Keys are in a fixed order.
+     *
      * @param list<array<string, mixed>> $rows
      * @param array{code: string, rate: float} $currency
      */
     public static function fingerprint(array $rows, array $currency): string
     {
-        $parts = [$currency['code'], number_format($currency['rate'], 8, '.', '')];
+        $money = static fn (mixed $value): ?string => is_float($value) || is_int($value) ? number_format((float) $value, 2, '.', '') : null;
+        $plan = [];
         foreach ($rows as $row) {
             $fields = [];
-            foreach ($row['fields'] as $field => $change) {
-                $fields[] = $field . '=' . ($change['old'] === null ? '-' : number_format($change['old'], 2, '.', '')) . '>' . number_format($change['new'], 2, '.', '');
+            foreach (PriceSource::FIELDS as $field) {
+                if (isset($row['fields'][$field])) {
+                    $fields[$field] = [$money($row['fields'][$field]['old']), $money($row['fields'][$field]['new'])];
+                }
             }
-            $parts[] = $row['tld'] . '|' . $row['action'] . '|' . $row['status'] . '|' . implode(',', $fields);
+            $current = null;
+            if (isset($row['current']) && is_array($row['current'])) {
+                $current = [$money($row['current']['register']), $money($row['current']['renew']), $money($row['current']['transfer']), (bool) $row['current']['active']];
+            }
+            $plan[] = [
+                (string) $row['tld'],
+                (string) $row['action'],
+                (string) $row['status'],
+                isset($row['fb_id']) ? (int) $row['fb_id'] : null,
+                (int) ($row['registrar_id'] ?? 0),
+                $current,
+                $fields,
+                isset($row['min_years']) ? (int) $row['min_years'] : null,
+                isset($row['allow_transfer']) ? (bool) $row['allow_transfer'] : null,
+            ];
         }
 
-        return hash('sha256', implode("\n", $parts));
+        return hash('sha256', json_encode([(string) $currency['code'], number_format((float) $currency['rate'], 8, '.', ''), $plan], JSON_THROW_ON_ERROR));
     }
 }

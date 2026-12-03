@@ -102,7 +102,7 @@ namespace Pimple {
 }
 
 namespace {
-foreach (['Service', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'PriceCatalog', 'Api/Admin', 'Api/Guest'] as $file) {
+foreach (['Service', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'ChangedSincePreview', 'PriceCatalog', 'Api/Admin', 'Api/Guest'] as $file) {
     require dirname(__DIR__) . '/src/' . $file . '.php';
 }
 
@@ -146,6 +146,55 @@ final class PricingDb
     public array $locks = [];
     public bool $schema = false;
     public int $schemaCalls = 0;
+    public bool $transactions = true;
+    public int $commits = 0;
+    public int $rollbacks = 0;
+    /** @var list<string> */
+    public array $lockedSql = [];
+    /** Runs just before a row lock is granted, like a concurrent admin edit that committed first. */
+    public ?\Closure $beforeLock = null;
+    public string $failAuditFor = '';
+    /** @var array{0: array<int, array<string, mixed>>, 1: list<array<string, mixed>>} */
+    private array $snapshot = [[], []];
+
+    public function transaction(callable $callback): mixed
+    {
+        if (!$this->transactions) {
+            throw new \RuntimeException('no transaction support');
+        }
+        $this->snapshot = [$this->tlds, $this->audit];
+        try {
+            $result = $callback();
+        } catch (\Throwable $e) {
+            [$this->tlds, $this->audit] = $this->snapshot;
+            ++$this->rollbacks;
+
+            throw $e;
+        }
+        ++$this->commits;
+
+        return $result;
+    }
+
+    public function getRow(string $sql, array $params = []): array
+    {
+        if (!str_contains($sql, 'FOR UPDATE')) {
+            throw new \RuntimeException('an apply read without a row lock');
+        }
+        $this->lockedSql[] = $sql;
+        if ($this->beforeLock !== null) {
+            ($this->beforeLock)($this, $params);
+            // The other edit committed in its own transaction, so a rollback here keeps it.
+            $this->snapshot[0] = $this->tlds;
+        }
+        foreach ($this->tlds as $row) {
+            if ((isset($params[':id']) && (int) $row['id'] === (int) $params[':id']) || (isset($params[':tld']) && $row['tld'] === $params[':tld'])) {
+                return $row;
+            }
+        }
+
+        return [];
+    }
 
     public function findOne(string $model, string $where, array $params): ?object
     {
@@ -211,6 +260,9 @@ final class PricingDb
             return;
         }
         if (str_contains($sql, PriceStore::AUDIT_TABLE)) {
+            if ($this->failAuditFor !== '' && $params[':tld'] === $this->failAuditFor && count(array_filter($this->audit, static fn (array $a): bool => $a[':tld'] === $params[':tld'])) >= 1) {
+                throw new \RuntimeException('audit insert failed');
+            }
             $this->audit[] = $params;
 
             return;
@@ -545,6 +597,52 @@ $previewRace = $svcRace->pricingPreview();
 $dbRace->tlds[2]['tld_registrar_id'] = AESERVER;
 check(throws(static fn () => $svcRace->pricingApply($previewRace['fingerprint'], [], 1), 'Prices changed since the preview'), 'a TLD moved to another registrar after the preview refuses the apply');
 check($dbRace->tlds[2]['price_registration'] === '49.00' && $dbRace->audit === [], 'the moved TLD is not written');
+
+// A concurrent admin edit after the apply's own preview
+[$svcEdit, $dbEdit, $domainEdit, , $diEdit] = pricingService();
+$previewEdit = $svcEdit->pricingPreview();
+$dbEdit->beforeLock = static function (PricingDb $db, array $params): void {
+    if ((int) ($params[':id'] ?? 0) === 2) {
+        $db->tlds[2]['price_renew'] = '7.00';
+    }
+};
+$editError = '';
+try {
+    $svcEdit->pricingApply($previewEdit['fingerprint'], [], 1);
+} catch (\FOSSBilling\InformationException $e) {
+    $editError = $e->getMessage();
+}
+check(str_contains($editError, 'Changed since the preview, run Preview again: .net'), 'a row edited after the preview is refused with a message');
+check($dbEdit->tlds[2]['price_registration'] === '49.00' && $dbEdit->tlds[2]['price_renew'] === '7.00', 'the concurrent edit is kept');
+check(!in_array('.net', array_column($dbEdit->audit, ':tld'), true), 'the refused row is not audited');
+check(($dbEdit->tlds[8]['tld'] ?? '') === '.shop' && str_contains($editError, 'Applied 1'), 'the other rows are still written');
+check($dbEdit->lockedSql !== [] && count(array_filter($dbEdit->lockedSql, static fn (string $sql): bool => str_contains($sql, 'FOR UPDATE'))) === count($dbEdit->lockedSql), 'every apply read locks the row');
+
+[$svcAdd, $dbAdd] = pricingService();
+$previewAdd = $svcAdd->pricingPreview();
+$dbAdd->beforeLock = static function (PricingDb $db, array $params): void {
+    if (($params[':tld'] ?? '') === '.shop' && !isset($db->tlds[20])) {
+        $db->tlds[20] = tldRow(20, '.shop', ENOM, '25.00', '25.00', '25.00');
+    }
+};
+check(throws(static fn () => $svcAdd->pricingApply($previewAdd['fingerprint'], [], 1), 'Changed since the preview, run Preview again: .shop'), 'an add whose TLD appeared after the preview is refused');
+check($dbAdd->tlds[20]['price_registration'] === '25.00' && count(array_filter($dbAdd->tlds, static fn (array $row): bool => $row['tld'] === '.shop')) === 1, 'the TLD added meanwhile is not duplicated or overwritten');
+
+// The price and its audit rows commit together
+[$svcAtomic, $dbAtomic, , , $diAtomic] = pricingService();
+$previewAtomic = $svcAtomic->pricingPreview();
+$diAtomic['cache']->items[\Box\Mod\Enombalance\PriceCatalog::CACHE_KEY] = ['stale'];
+$dbAtomic->failAuditFor = '.net';
+check(throws(static fn () => $svcAtomic->pricingApply($previewAtomic['fingerprint'], [], 1), 'Could not write: .net'), 'a failed audit row reports the TLD');
+check($dbAtomic->tlds[2]['price_registration'] === '49.00' && $dbAtomic->tlds[2]['price_renew'] === '10.00', 'a failed audit rolls the price back');
+check(!in_array('.net', array_column($dbAtomic->audit, ':tld'), true) && $dbAtomic->rollbacks === 1, 'a failed audit leaves no partial audit');
+check(!isset($diAtomic['cache']->items[\Box\Mod\Enombalance\PriceCatalog::CACHE_KEY]), 'the catalog cache is cleared after a real write even when another row fails');
+
+[$svcNoTx, $dbNoTx, $domainNoTx] = pricingService();
+$previewNoTx = $svcNoTx->pricingPreview();
+$dbNoTx->transactions = false;
+check(throws(static fn () => $svcNoTx->pricingApply($previewNoTx['fingerprint'], [], 1), 'Could not write'), 'without a transaction nothing is written');
+check($domainNoTx->created === [] && $domainNoTx->updated === [] && $dbNoTx->audit === [], 'without a transaction no price or audit is written');
 
 [$svcLocked, $dbLocked] = pricingService();
 $previewLocked = $svcLocked->pricingPreview();

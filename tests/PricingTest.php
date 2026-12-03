@@ -349,6 +349,81 @@ final class PricingTest extends TestCase
         self::assertNotSame($build(12.0)['fingerprint'], $build(12.5)['fingerprint']);
     }
 
+    public function testTheFingerprintCoversTheWholeWritePlan(): void
+    {
+        $offers = static fn (int $minYears = 1, bool $transfer = true): array => [
+            'com' => self::offer('com', ['register' => 12.0, 'renew' => 12.0, 'transfer' => 12.0], ['register' => 8.0, 'renew' => 8.0, 'transfer' => 8.0]),
+            'shop' => ['min_years' => $minYears] + self::offer('shop', ['register' => 30.0, 'renew' => 30.0, 'transfer' => 30.0], ['register' => 20.0, 'renew' => 20.0, 'transfer' => 20.0], true, $transfer),
+        ];
+        $billing = static fn (int $id = 1, float $transfer = 11.0, bool $active = true): array => [self::billing($id, '.com', 11.0, 11.0, $transfer, true, $active)];
+        $print = static fn (array $enom, array $tlds, int $registrar = 7): string => PriceDiff::build($enom, $tlds, self::USD, [], $registrar)['fingerprint'];
+
+        $base = $print($offers(), $billing());
+        self::assertSame($base, $print($offers(), $billing()));
+        $variants = [
+            'min years of an add' => $print($offers(2), $billing()),
+            'transfer allowed on an add' => $print($offers(1, false), $billing()),
+            'FOSSBilling row id' => $print($offers(), $billing(9)),
+            'target registrar id' => $print($offers(), $billing(), 8),
+            'an old price' => $print($offers(), $billing(1, 11.5)),
+        ];
+        foreach ($variants as $what => $fingerprint) {
+            self::assertNotSame($base, $fingerprint, $what);
+        }
+        self::assertCount(count($variants), array_unique($variants));
+
+        $diff = PriceDiff::build($offers(), $billing(), self::USD, [], 7);
+        $com = self::rowFor($diff, 'com');
+        self::assertSame(1, $com['fb_id']);
+        self::assertSame(7, $com['registrar_id']);
+        self::assertSame(['register' => 11.0, 'renew' => 11.0, 'transfer' => 11.0, 'active' => true], $com['current']);
+        $shop = self::rowFor($diff, 'shop');
+        self::assertNull($shop['fb_id']);
+        self::assertSame(7, $shop['registrar_id']);
+        self::assertSame(1, $shop['min_years']);
+        self::assertTrue($shop['allow_transfer']);
+    }
+
+    public function testThePreviewShowsTheTermsOfAnAdd(): void
+    {
+        $template = (string) file_get_contents(dirname(__DIR__) . '/src/templates/admin/mod_enombalance_pricing.html.twig');
+        self::assertStringContainsString('row.min_years', $template);
+        self::assertStringContainsString('row.allow_transfer', $template);
+    }
+
+    public function testAConvertedPriceOfZeroIsBlockedAtTheRoundingBoundary(): void
+    {
+        $offer = ['shop' => self::offer('shop', ['register' => 0.01, 'renew' => 0.01, 'transfer' => 0.01], ['register' => 0.001, 'renew' => 0.001, 'transfer' => 0.001])];
+        $below = PriceDiff::build($offer, [], ['code' => 'XTS', 'rate' => 0.4]);
+        $row = self::rowFor($below, 'shop');
+        self::assertSame(PriceDiff::BLOCKED, $row['status']);
+        self::assertContains('Register price after conversion is zero or not a number', $row['reasons']);
+
+        $at = PriceDiff::build($offer, [], ['code' => 'XTS', 'rate' => 0.5]);
+        self::assertSame(0.01, self::rowFor($at, 'shop')['fields']['register']['new']);
+        self::assertNotContains('Register price after conversion is zero or not a number', self::rowFor($at, 'shop')['reasons']);
+
+        $update = PriceDiff::build(
+            ['com' => self::offer('com', ['register' => 0.01, 'renew' => 12.0, 'transfer' => 12.0], ['register' => 0.001, 'renew' => 8.0, 'transfer' => 8.0])],
+            [self::billing(1, '.com', 11.0, 11.0, 11.0)],
+            ['code' => 'XTS', 'rate' => 0.4]
+        );
+        self::assertSame(PriceDiff::BLOCKED, self::rowFor($update, 'com')['status']);
+    }
+
+    public function testANonFiniteConvertedPriceIsBlocked(): void
+    {
+        $diff = PriceDiff::build(
+            ['shop' => self::offer('shop', ['register' => 1e10, 'renew' => 30.0, 'transfer' => 30.0], ['register' => 1.0, 'renew' => 20.0, 'transfer' => 20.0])],
+            [],
+            ['code' => 'XTS', 'rate' => 1e300]
+        );
+        $row = self::rowFor($diff, 'shop');
+        self::assertSame(PriceDiff::BLOCKED, $row['status']);
+        self::assertContains('Register price after conversion is zero or not a number', $row['reasons']);
+        self::assertIsString(json_encode($diff['rows'], JSON_THROW_ON_ERROR));
+    }
+
     public function testTheSourceNormalisesTheAdapterRowsAndLooksUpMissingCosts(): void
     {
         $adapter = new class {

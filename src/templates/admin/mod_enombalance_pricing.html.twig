@@ -39,6 +39,7 @@
                             <th>Register</th>
                             <th>Renew</th>
                             <th>Transfer</th>
+                            <th>Terms of an add</th>
                             <th>Status</th>
                             <th>Reason</th>
                             <th>Confirm</th>
@@ -50,19 +51,20 @@
                             <td>.{{ row.tld }}</td>
                             <td>{{ row.action }}</td>
                             {% for field in ['register', 'renew', 'transfer'] %}
-                            <td>{% if row.fields[field] is defined %}{{ row.fields[field].old is null ? 'new' : row.fields[field].old|number_format(2, '.', '') }} → {{ row.fields[field].new|number_format(2, '.', '') }}{% endif %}</td>
+                            <td>{% if row.fields[field] is defined %}{{ row.fields[field].old is null ? 'new' : row.fields[field].old|number_format(2, '.', '') }} → {{ row.fields[field].new is null ? 'invalid' : row.fields[field].new|number_format(2, '.', '') }}{% endif %}</td>
                             {% endfor %}
+                            <td>{% if row.action == 'add' %}Min {{ row.min_years }} {{ row.min_years == 1 ? 'year' : 'years' }}, transfer {{ row.allow_transfer ? 'allowed' : 'not allowed' }}{% endif %}</td>
                             <td>{{ row.status }}</td>
                             <td>{{ row.reasons|join('; ') }}</td>
                             <td>{% if row.status == 'confirm' %}<input type="checkbox" name="confirm[]" value="{{ row.tld }}" aria-label="Confirm .{{ row.tld }}">{% endif %}</td>
                         </tr>
                     {% else %}
-                        <tr><td colspan="8">No changes.</td></tr>
+                        <tr><td colspan="9">No changes.</td></tr>
                     {% endfor %}
                     </tbody>
                 </table>
             </div>
-            <p class="text-muted">Apply writes the ready rows and the rows you confirm. Blocked rows are never written. If Enom or FOSSBilling prices change after this preview, Apply refuses and asks for a new preview.</p>
+            <p class="text-muted">Apply writes the ready rows and the rows you confirm. Blocked rows are never written. If Enom or FOSSBilling prices change after this preview, Apply refuses and asks for a new preview. A TLD row edited in FOSSBilling while Apply runs is not written and is listed as changed since the preview.</p>
             <button class="btn btn-danger" type="submit">Apply</button>
         </form>
     </div>

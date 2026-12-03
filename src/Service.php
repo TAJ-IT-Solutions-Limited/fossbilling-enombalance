@@ -162,7 +162,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
      * confirm is written only when its TLD is in $confirmed.
      *
      * @param list<string> $confirmed
-     * @return array{applied: int, held: int, failed: list<string>}
+     * @return array{applied: int, held: int, failed: list<string>, changed: list<string>}
      */
     public function pricingApply(string $fingerprint, array $confirmed, int $adminId): array
     {
@@ -175,7 +175,19 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             throw new \FOSSBilling\InformationException('Prices changed since the preview. Run the preview again.');
         }
 
-        return $this->applyPreview($preview, $confirmed, 'manual', $adminId);
+        $result = $this->applyPreview($preview, $confirmed, 'manual', $adminId);
+        $problems = [];
+        if ($result['changed'] !== []) {
+            $problems[] = 'Changed since the preview, run Preview again: .' . implode(', .', $result['changed']);
+        }
+        if ($result['failed'] !== []) {
+            $problems[] = 'Could not write: .' . implode(', .', $result['failed']);
+        }
+        if ($problems !== []) {
+            throw new \FOSSBilling\InformationException('Applied ' . $result['applied'] . '. ' . implode('. ', $problems) . '.');
+        }
+
+        return $result;
     }
 
     /**
@@ -287,7 +299,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             return ['ok' => false, 'error' => (string) ($read['error'] ?? 'Could not read Enom prices')];
         }
 
-        $diff = PriceDiff::build($read['rows'], $billing, $currency, $extra);
+        $diff = PriceDiff::build($read['rows'], $billing, $currency, $extra, (int) $registrar->id);
 
         return ['ok' => true, 'generated_at' => $this->now(), 'registrar_id' => (int) $registrar->id, 'cost_lookups' => $read['cost_lookups'] ?? 0] + $diff;
     }
@@ -295,7 +307,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     /**
      * @param array<string, mixed> $preview
      * @param list<string> $confirmed
-     * @return array{applied: int, held: int, failed: list<string>}
+     * @return array{applied: int, held: int, failed: list<string>, changed: list<string>}
      */
     private function applyPreview(array $preview, array $confirmed, string $source, ?int $adminId): array
     {
@@ -308,7 +320,8 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         foreach ($confirmed as $tld) {
             $wanted[PriceRules::normalize((string) $tld)] = true;
         }
-        $result = ['applied' => 0, 'held' => 0, 'failed' => []];
+        $result = ['applied' => 0, 'held' => 0, 'failed' => [], 'changed' => []];
+        $attempted = false;
         try {
             foreach ($preview['rows'] as $row) {
                 if ($row['status'] === PriceDiff::BLOCKED) {
@@ -318,9 +331,13 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
                     ++$result['held'];
                     continue;
                 }
+                $attempted = true;
                 try {
                     $this->applyRow($row, (int) $preview['registrar_id'], $preview['currency'], $source, $adminId, $store);
                     ++$result['applied'];
+                } catch (ChangedSincePreview $e) {
+                    $result['changed'][] = $row['tld'];
+                    $this->log('warning', 'Enom price sync skipped ' . $row['tld'] . ': changed since the preview');
                 } catch (\Throwable $e) {
                     $result['failed'][] = $row['tld'];
                     $this->log('warning', 'Enom price sync could not write ' . $row['tld']);
@@ -328,9 +345,9 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             }
         } finally {
             $store->unlock('enombalance_pricing_apply');
-        }
-        if ($result['applied'] > 0) {
-            $this->forgetCatalog();
+            if ($attempted) {
+                $this->forgetCatalog();
+            }
         }
 
         return $result;
@@ -346,6 +363,33 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         if (PriceRules::isAeFamily($tld)) {
             throw new \RuntimeException('the .ae family is never written');
         }
+        if ((int) ($row['registrar_id'] ?? 0) !== $registrarId) {
+            throw new ChangedSincePreview();
+        }
+        foreach ($row['fields'] as $change) {
+            if (!is_float($change['new']) || !is_finite($change['new']) || $change['new'] <= 0.0) {
+                throw new \RuntimeException('a price of zero or below is never written');
+            }
+        }
+        $db = $this->di['db'];
+        if (!is_object($db) || !method_exists($db, 'transaction') || !method_exists($db, 'getRow')) {
+            throw new \RuntimeException('the database has no transaction support');
+        }
+        // The price write and its audit rows commit together or not at all.
+        $db->transaction(function () use ($row, $registrarId, $currency, $source, $adminId, $store, $tld, $db): void {
+            $this->writeRow($row, $registrarId, $currency, $source, $adminId, $store, $tld, $db);
+        });
+    }
+
+    /**
+     * Runs inside the transaction. The row is locked with SELECT ... FOR UPDATE and compared
+     * with the values the preview was built from, so an edit made after the preview is refused.
+     *
+     * @param array<string, mixed> $row
+     * @param array{code: string, rate: float} $currency
+     */
+    private function writeRow(array $row, int $registrarId, array $currency, string $source, ?int $adminId, PriceStore $store, string $tld, object $db): void
+    {
         $domain = $this->di['mod_service']('servicedomain');
         $now = $this->now();
         $audit = function (string $field, ?string $old, ?string $new) use ($store, $tld, $source, $adminId, $currency, $now): void {
@@ -353,6 +397,10 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         };
 
         if ($row['action'] === 'add') {
+            $existing = $db->getRow('SELECT id FROM tld WHERE tld = :tld FOR UPDATE', [':tld' => '.' . $tld]);
+            if (is_array($existing) && $existing !== []) {
+                throw new ChangedSincePreview();
+            }
             $data = [
                 'tld' => '.' . $tld,
                 'tld_registrar_id' => $registrarId,
@@ -373,9 +421,16 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             return;
         }
 
-        $model = $this->di['db']->load('Tld', (int) $row['fb_id']);
-        if (!is_object($model) || (int) $model->tld_registrar_id !== $registrarId || PriceRules::normalize((string) $model->tld) !== $tld) {
-            throw new \RuntimeException('the TLD row changed since the preview');
+        $locked = $db->getRow(
+            'SELECT id, tld, tld_registrar_id, price_registration, price_renew, price_transfer, active FROM tld WHERE id = :id FOR UPDATE',
+            [':id' => (int) $row['fb_id']]
+        );
+        if (!self::matchesPreview(is_array($locked) ? $locked : [], $row, $registrarId, $tld)) {
+            throw new ChangedSincePreview();
+        }
+        $model = $db->load('Tld', (int) $row['fb_id']);
+        if (!is_object($model)) {
+            throw new ChangedSincePreview();
         }
 
         if ($row['action'] === 'disable') {
@@ -393,6 +448,30 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         foreach ($row['fields'] as $field => $change) {
             $audit(PriceDiff::COLUMNS[$field], self::money($change['old']), self::money($change['new']));
         }
+    }
+
+    /**
+     * @param array<string, mixed> $locked
+     * @param array<string, mixed> $row
+     */
+    private static function matchesPreview(array $locked, array $row, int $registrarId, string $tld): bool
+    {
+        if ($locked === [] || !isset($row['current']) || !is_array($row['current'])) {
+            return false;
+        }
+        if ((int) ($locked['id'] ?? 0) !== (int) $row['fb_id']
+            || (int) ($locked['tld_registrar_id'] ?? 0) !== $registrarId
+            || PriceRules::normalize((string) ($locked['tld'] ?? '')) !== $tld
+            || !empty($locked['active']) !== (bool) $row['current']['active']) {
+            return false;
+        }
+        foreach (PriceDiff::COLUMNS as $field => $column) {
+            if (self::money((float) ($locked[$column] ?? 0)) !== self::money((float) $row['current'][$field])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -520,15 +599,17 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         $staff->checkPermissionsAndThrowException('enombalance', 'manage');
     }
 
+    /**
+     * FOSSBilling 0.8.9 Staff service: checkPermissionsAndThrowException() throws when the
+     * logged-in admin lacks the permission. Without that service nothing is shown.
+     */
     private function assertManage(): void
     {
-        if (!isset($this->di['mod_service'])) {
-            return;
+        $staff = isset($this->di['mod_service']) ? $this->di['mod_service']('staff') : null;
+        if (!is_object($staff) || !method_exists($staff, 'checkPermissionsAndThrowException')) {
+            throw new \FOSSBilling\Exception('Enom balance permission check is not available');
         }
-        $staff = $this->di['mod_service']('staff');
-        if (is_object($staff) && method_exists($staff, 'checkPermissions')) {
-            $staff->checkPermissions('enombalance', 'manage');
-        }
+        $staff->checkPermissionsAndThrowException('enombalance', 'manage');
     }
 
     /**

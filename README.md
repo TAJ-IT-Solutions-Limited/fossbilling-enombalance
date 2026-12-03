@@ -10,14 +10,16 @@ The module does not ask for an API token. It loads the existing Enom `TldRegistr
 
 The card, the refresh limit, the hourly cron gate and the daily alert marker are kept in the FOSSBilling cache (`$di['cache']`, a Symfony PSR-6 pool in 0.8.9). The day marker is stored before the email is sent. If the cache cannot store it, no email is sent. Clearing the FOSSBilling cache resets all four, so the next page load or cron run reads Enom again and can send that day's alert once more. 1.0.0 called `get($key)` and `set()`, which the 0.8.9 pool does not have, so nothing was cached; 1.0.1 fixes that.
 
+Showing the card needs the `manage` permission of this module, like refresh and settings. The `card` endpoint checks it, and the service asks the FOSSBilling Staff service with `checkPermissionsAndThrowException('enombalance', 'manage')`. If that check is not available, no card is shown.
+
 Copy is English and Arabic. A failure says "Could not read Enom balance" and redacts credential-like text.
 
 ## Price sync
 
 Enom Tools, Enom price sync (`/admin/enombalance/pricing`) copies the Enom retail prices into the FOSSBilling TLD list. The retail prices are the ones set in the Enom reseller panel under Account Settings, Domain Pricing. It needs the Enom registrar adapter 1.0.5 or later, which adds the read-only `getRetailPricing()` and `getProductCost()` methods. It sends `PE_GetRetailPricing`, and `PE_GetProductPrice` only when a cost is missing. It never sends a write command to Enom.
 
-- **Preview** reads Enom and the TLD table and writes nothing. Every row shows add, update, disable, report or skip, the old and new value for register, renew and transfer, and a reason when the row is blocked.
-- **Apply** needs the `enombalance` `manage` permission and the CSRF token. It reads Enom again and refuses when the result differs from the preview the admin saw. It writes only rows that are not blocked, and rows that need a confirm only when their box is ticked. Each changed price is written to the audit log. The page shows the last 100 entries.
+- **Preview** reads Enom and the TLD table and writes nothing. Every row shows add, update, disable, report or skip, the old and new value for register, renew and transfer, and a reason when the row is blocked. An add also shows its terms: the minimum years and whether transfer is allowed.
+- **Apply** needs the `enombalance` `manage` permission and the CSRF token. It reads Enom again and refuses when the result differs from the preview the admin saw. The fingerprint it compares covers the whole write plan: each row's FOSSBilling id, the Enom registrar id, the values the row was built from, the new prices, and the minimum years and transfer setting of an add. Each TLD is then written in its own database transaction. The row is locked with `SELECT ... FOR UPDATE` and compared with the preview values. If another admin changed it meanwhile, or an add's TLD now exists, that row is not written and Apply reports it as changed since the preview, so run Preview again. The price and its audit rows commit together; if one audit row fails, the price change is rolled back. The catalog cache is cleared after every Apply that tried a write. It writes only rows that are not blocked, and rows that need a confirm only when their box is ticked. Each changed price is written to the audit log. The page shows the last 100 entries.
 - **Daily cron** runs once a day from the admin cron, with its own lock and separate from the balance check. With `auto_apply` off, the default, it only builds the preview and stores the summary. With `auto_apply` on, it writes ready rows and still holds every row that needs a confirm.
 
 Rules:
@@ -29,12 +31,13 @@ Rules:
 - A TLD that Enom no longer offers for registration is proposed for disable, with a confirm.
 - A blocklisted TLD is never added. An active TLD that is on the blocklist is reported, not disabled. The hard-coded blocklist covers adult, gambling, regulated, political or religious, residency and verification TLDs, the professional `*.pro` names, IDN (`xn--`) and any TLD with an Enom cost above 200 USD. The settings list can only add TLDs to it.
 - Enom prices are USD. When the FOSSBilling default currency is not USD, prices are converted with the FOSSBilling USD rate, and the preview shows that rate. Without a USD rate the sync refuses. The cost check is done in USD before conversion.
+- A converted price that rounds to 0.00 or below, or is not a finite number, blocks the row.
 
 The audit and run tables (`mod_enombalance_price_audit`, `mod_enombalance_price_run`) are created on install, and on the first apply or cron run after an upgrade from 1.0.0.
 
 ## Catalog API
 
-`GET /api/guest/enombalance/catalog` returns the active TLDs that can be registered, from every registrar, at the FOSSBilling prices. It leaves out cost, registrar and blocklisted TLDs. The result is cached for 10 minutes and the core `api_guest` rate limit applies.
+`GET /api/guest/enombalance/catalog` returns the active TLDs that can be registered, from every registrar, at the FOSSBilling prices. It leaves out cost, registrar and blocklisted TLDs. The catalog covers every registrar by design: it lists what FOSSBilling sells, not only the Enom TLDs that the price sync manages. The result is cached for 10 minutes and the core `api_guest` rate limit applies.
 
 ```json
 {
