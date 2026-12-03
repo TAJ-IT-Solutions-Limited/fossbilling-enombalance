@@ -66,7 +66,8 @@ function check(bool $ok, string $message): void
 check(Service::alertRecipient('accounts@example.com', 'cron@example.com') === 'accounts@example.com', 'company email is the alert recipient');
 check(Service::alertRecipient('cron@example.com', 'cron@example.com') === null, 'the cron account is not an alert recipient');
 check(Service::alertRecipient('  ', 'cron@example.com') === null, 'an empty company email sends no alert');
-check(str_contains((string) file_get_contents(dirname(__DIR__) . '/src/Service.php'), "checkPermissions('enombalance', 'manage')"), 'the balance card asks for the manage permission');
+check(str_contains((string) file_get_contents(dirname(__DIR__) . '/src/Service.php'), "checkPermissionsAndThrowException('enombalance', 'manage')"), 'the balance card asks the staff service for the manage permission');
+check(str_contains((string) file_get_contents(dirname(__DIR__) . '/src/Api/Admin.php'), "public function card(): array\n    {\n        \$this->checkPermissions('enombalance', 'manage');") || str_contains((string) file_get_contents(dirname(__DIR__) . '/src/Api/Admin.php'), "public function card(): array\r\n    {\r\n        \$this->checkPermissions('enombalance', 'manage');"), 'the card endpoint asks for the manage permission');
 check(RefreshLock::key(4) === 'enombalance.refresh.4' && RefreshLock::key(9) === 'enombalance.refresh.9', 'refresh uses one lock per staff member');
 check(str_contains((string) file_get_contents(dirname(__DIR__) . '/src/Service.php'), 'RefreshLock::key($staffId)'), 'refresh is locked per staff member');
 

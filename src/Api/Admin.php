@@ -18,6 +18,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
      */
     public function card(): array
     {
+        $this->checkPermissions('enombalance', 'manage');
+
         return $this->getService()->card(false);
     }
 

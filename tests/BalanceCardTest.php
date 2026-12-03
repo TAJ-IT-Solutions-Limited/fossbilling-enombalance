@@ -87,28 +87,15 @@ final class BalanceCardTest extends TestCase
 
     public function testCacheMissLoadsOnceAndTheNextReadHits(): void
     {
-        $cache = new class {
-            public array $data = [];
-            public int $loads = 0;
-
-            public function get(string $key): mixed
-            {
-                return $this->data[$key] ?? null;
-            }
-
-            public function set(string $key, mixed $value, int $ttl): void
-            {
-                $this->data[$key] = $value;
-            }
-        };
-        $store = new BalanceCache($cache);
-        [$first, $hit] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, function () use ($cache): array {
-            $cache->loads++;
+        $store = new BalanceCache(new \Symfony\Component\Cache\Adapter\ArrayAdapter());
+        $loads = 0;
+        [$first, $hit] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, function () use (&$loads): array {
+            $loads++;
 
             return ['state' => 'ok'];
         });
-        [$second, $again] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, function () use ($cache): array {
-            $cache->loads++;
+        [$second, $again] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, function () use (&$loads): array {
+            $loads++;
 
             return ['state' => 'fresh'];
         });
@@ -116,7 +103,7 @@ final class BalanceCardTest extends TestCase
         self::assertFalse($hit);
         self::assertTrue($again);
         self::assertSame($first, $second);
-        self::assertSame(1, $cache->loads);
+        self::assertSame(1, $loads);
         self::assertSame(900, BalanceCard::CACHE_SECONDS);
     }
 
@@ -150,13 +137,16 @@ final class BalanceCardTest extends TestCase
         self::assertStringNotContainsString('_makeRequest', $source);
     }
 
-    public function testSettingsAndRefreshRequireManage(): void
+    public function testCardSettingsAndRefreshRequireManage(): void
     {
         $api = file_get_contents(dirname(__DIR__) . '/src/Api/Admin.php');
         $service = file_get_contents(dirname(__DIR__) . '/src/Service.php');
         self::assertIsString($api);
         self::assertIsString($service);
-        self::assertSame(3, substr_count($api, "checkPermissions('enombalance', 'manage')"));
+        self::assertSame(4, substr_count($api, "checkPermissions('enombalance', 'manage')"));
+        self::assertMatchesRegularExpression("/function card\(\): array\s*\{\s*\\\$this->checkPermissions\('enombalance', 'manage'\);/", $api);
+        self::assertStringContainsString("checkPermissionsAndThrowException('enombalance', 'manage')", $service);
+        self::assertStringNotContainsString("method_exists(\$staff, 'checkPermissions')", $service);
         self::assertStringContainsString("'manage' => []", $service);
         self::assertStringContainsString("'manage_settings' => []", $service);
     }

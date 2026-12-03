@@ -9,6 +9,10 @@ declare(strict_types=1);
 
 namespace Box\Mod\Enombalance;
 
+/**
+ * $di['cache'] in FOSSBilling 0.8.9 is a Symfony PSR-6 pool (filesystem, Redis or Memcached).
+ * It has no PSR-16 get($key) or set(), so only getItem(), save() and deleteItem() are used.
+ */
 final class BalanceCache
 {
     public function __construct(private readonly object $cache)
@@ -21,45 +25,60 @@ final class BalanceCache
      */
     public function remember(string $key, int $ttl, callable $load): array
     {
-        $cached = $this->read($key);
+        $cached = $this->get($key);
         if (is_array($cached)) {
             return [$cached, true];
         }
         $fresh = $load();
-        $this->write($key, $fresh, $ttl);
+        $this->put($key, $fresh, $ttl);
 
         return [$fresh, false];
     }
 
-    public function locked(string $key): bool
+    public function get(string $key): mixed
     {
-        return $this->read($key) !== null;
-    }
-
-    public function lock(string $key, int $ttl): void
-    {
-        $this->write($key, '1', $ttl);
-    }
-
-    private function read(string $key): mixed
-    {
-        if (!method_exists($this->cache, 'get')) {
-            return null;
-        }
         try {
-            return $this->cache->get($key);
+            $item = $this->cache->getItem($key);
+
+            return $item->isHit() ? $item->get() : null;
         } catch (\Throwable $e) {
             return null;
         }
     }
 
-    private function write(string $key, mixed $value, int $ttl): void
+    /**
+     * @return bool false when the value was not stored
+     */
+    public function put(string $key, mixed $value, int $ttl): bool
     {
-        if (!method_exists($this->cache, 'set')) {
-            return;
-        }
         try {
-            $this->cache->set($key, $value, $ttl);
+            $item = $this->cache->getItem($key);
+            $item->set($value);
+            $item->expiresAfter($ttl);
+
+            return $this->cache->save($item) === true;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    public function locked(string $key): bool
+    {
+        return $this->get($key) !== null;
+    }
+
+    /**
+     * @return bool false when the lock was not stored
+     */
+    public function lock(string $key, int $ttl): bool
+    {
+        return $this->put($key, '1', $ttl);
+    }
+
+    public function forget(string $key): void
+    {
+        try {
+            $this->cache->deleteItem($key);
         } catch (\Throwable $e) {
             return;
         }
