@@ -1,12 +1,12 @@
 {
   "id": "enombalance",
   "type": "mod",
-  "name": "Enom balance",
-  "description": "Shows the Enom account balance on the admin dashboard. Reads the registrar already configured in FOSSBilling and calls GetBalance only.",
+  "name": "Enom Tools",
+  "description": "Enom account balance on the admin dashboard, and a retail price sync from Enom to the FOSSBilling TLD list with preview, safety checks and an audit log. Uses the registrar already configured in FOSSBilling.",
   "homepage_url": "https://github.com/TAJ-IT-Solutions-Limited/fossbilling-enombalance",
   "author": "TAJHOST",
   "author_url": "https://tajhost.com",
   "license": "Apache 2.0 - https://www.apache.org/licenses/LICENSE-2.0",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "minimum_fossbilling_version": "0.8.9"
 }

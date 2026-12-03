@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 /**
- * Admin dashboard balance for the Enom registrar already configured in FOSSBilling.
+ * Enom Tools: the admin dashboard balance and the retail price sync for the Enom
+ * registrar already configured in FOSSBilling.
  *
  * Copyright 2026 TAJHOST (https://tajhost.com)
  * SPDX-License-Identifier: Apache-2.0
@@ -52,6 +53,8 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
 
     public function install(): bool
     {
+        $this->store()->ensureSchema();
+
         return true;
     }
 
@@ -69,7 +72,12 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
 
     public static function onAfterAdminCronRun(\Box_Event $event): void
     {
-        $event->getDi()['mod_service']('enombalance')->checkBalanceFromCron();
+        $service = $event->getDi()['mod_service']('enombalance');
+        try {
+            $service->checkBalanceFromCron();
+        } finally {
+            $service->pricingFromCron();
+        }
     }
 
     public function checkBalanceFromCron(): void
@@ -124,6 +132,453 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         return $card;
     }
 
+    /**
+     * @return array{auto_apply: bool, blocklist_extra: string}
+     */
+    public function pricingSettings(): array
+    {
+        $config = $this->di['mod_config']('enombalance') ?: [];
+
+        return [
+            'auto_apply' => !empty($config['pricing_auto_apply']),
+            'blocklist_extra' => implode(' ', PriceRules::parseExtra((string) ($config['pricing_blocklist_extra'] ?? ''))),
+        ];
+    }
+
+    /**
+     * Reads Enom and the FOSSBilling TLD table. Writes nothing.
+     *
+     * @return array<string, mixed>
+     */
+    public function pricingPreview(): array
+    {
+        $this->assertPricingManage();
+
+        return $this->runPreview();
+    }
+
+    /**
+     * Writes the rows of a fresh preview that are not blocked. A row that needs a manual
+     * confirm is written only when its TLD is in $confirmed.
+     *
+     * @param list<string> $confirmed
+     * @return array{applied: int, held: int, failed: list<string>, changed: list<string>}
+     */
+    public function pricingApply(string $fingerprint, array $confirmed, int $adminId): array
+    {
+        $this->assertPricingManage();
+        $preview = $this->runPreview();
+        if (empty($preview['ok'])) {
+            throw new \FOSSBilling\InformationException((string) ($preview['error'] ?? 'Could not read Enom prices'));
+        }
+        if ($fingerprint === '' || !hash_equals((string) $preview['fingerprint'], $fingerprint)) {
+            throw new \FOSSBilling\InformationException('Prices changed since the preview. Run the preview again.');
+        }
+
+        $result = $this->applyPreview($preview, $confirmed, 'manual', $adminId);
+        $problems = [];
+        if ($result['changed'] !== []) {
+            $problems[] = 'Changed since the preview, run Preview again: .' . implode(', .', $result['changed']);
+        }
+        if ($result['failed'] !== []) {
+            $problems[] = 'Could not write: .' . implode(', .', $result['failed']);
+        }
+        if ($problems !== []) {
+            throw new \FOSSBilling\InformationException('Applied ' . $result['applied'] . '. ' . implode('. ', $problems) . '.');
+        }
+
+        return $result;
+    }
+
+    /**
+     * Once a day. With auto_apply off the preview is only logged. With it on, rows that need
+     * a manual confirm are still held.
+     */
+    public function pricingFromCron(): void
+    {
+        try {
+            $store = $this->store();
+            $store->ensureSchema();
+            if ($this->ranToday($store)) {
+                return;
+            }
+            if (!$store->lock('enombalance_pricing_cron')) {
+                return;
+            }
+            try {
+                if ($this->ranToday($store)) {
+                    return;
+                }
+                $autoApply = $this->pricingSettings()['auto_apply'];
+                $preview = $this->runPreview();
+                $result = null;
+                if (!empty($preview['ok']) && $autoApply) {
+                    $result = $this->applyPreview($preview, [], 'cron', null);
+                }
+                $summary = !empty($preview['ok']) ? $preview['summary'] : ['error' => $preview['error'] ?? 'Could not read Enom prices'];
+                $store->run('cron', ['auto_apply' => $autoApply, 'summary' => $summary, 'result' => $result], $this->now());
+                $this->log('info', 'Enom price sync from cron: ' . json_encode(['auto_apply' => $autoApply, 'summary' => $summary, 'result' => $result]));
+            } finally {
+                $store->unlock('enombalance_pricing_cron');
+            }
+        } catch (\Throwable $e) {
+            $this->log('warning', 'Enom price sync from cron failed');
+        }
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function pricingAudit(): array
+    {
+        $this->assertPricingManage();
+        try {
+            return $this->store()->recentAudit(100);
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    /**
+     * Active, sellable TLDs for the storefront. Cached for ten minutes.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function catalog(): array
+    {
+        $build = function (): array {
+            $extra = PriceRules::parseExtra((string) (($this->di['mod_config']('enombalance') ?: [])['pricing_blocklist_extra'] ?? ''));
+            $rows = $this->di['db']->getAll(PriceCatalog::SQL);
+
+            return PriceCatalog::rows(is_array($rows) ? array_values($rows) : [], $this->defaultCurrencyCode(), $extra);
+        };
+        if (!isset($this->di['cache'])) {
+            return $build();
+        }
+        [$rows] = (new BalanceCache($this->di['cache']))->remember(PriceCatalog::CACHE_KEY, PriceCatalog::CACHE_SECONDS, $build);
+
+        return $rows;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function runPreview(): array
+    {
+        try {
+            $registrar = $this->di['db']->findOne('TldRegistrar', 'registrar = ?', ['Enom']);
+        } catch (\Throwable $e) {
+            $registrar = null;
+        }
+        if (!is_object($registrar)) {
+            return ['ok' => false, 'error' => 'The Enom registrar is not configured in FOSSBilling'];
+        }
+        try {
+            $currency = $this->pricingCurrency();
+        } catch (\FOSSBilling\InformationException $e) {
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+        try {
+            $adapter = $this->di['mod_service']('servicedomain')->registrarGetRegistrarAdapter($registrar);
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'error' => 'Could not load the Enom registrar'];
+        }
+
+        $billing = $this->billingTlds((int) $registrar->id);
+        $extra = PriceRules::parseExtra($this->pricingSettings()['blocklist_extra']);
+        $known = [];
+        foreach ($billing as $tld) {
+            if ($tld['enom']) {
+                $known[PriceRules::normalize($tld['tld'])] = true;
+            }
+        }
+        $needsCost = static fn (string $tld): bool => isset($known[$tld])
+            || (!PriceRules::isAeFamily($tld) && PriceRules::blockReason($tld, null, $extra) === null);
+        $read = (new PriceSource())->read($adapter, $needsCost);
+        if (empty($read['ok'])) {
+            return ['ok' => false, 'error' => (string) ($read['error'] ?? 'Could not read Enom prices')];
+        }
+
+        $diff = PriceDiff::build($read['rows'], $billing, $currency, $extra, (int) $registrar->id);
+
+        return ['ok' => true, 'generated_at' => $this->now(), 'registrar_id' => (int) $registrar->id, 'cost_lookups' => $read['cost_lookups'] ?? 0] + $diff;
+    }
+
+    /**
+     * @param array<string, mixed> $preview
+     * @param list<string> $confirmed
+     * @return array{applied: int, held: int, failed: list<string>, changed: list<string>}
+     */
+    private function applyPreview(array $preview, array $confirmed, string $source, ?int $adminId): array
+    {
+        $store = $this->store();
+        $store->ensureSchema();
+        if (!$store->lock('enombalance_pricing_apply')) {
+            throw new \FOSSBilling\InformationException('Another price sync is running. Try again in a minute.');
+        }
+        $wanted = [];
+        foreach ($confirmed as $tld) {
+            $wanted[PriceRules::normalize((string) $tld)] = true;
+        }
+        $result = ['applied' => 0, 'held' => 0, 'failed' => [], 'changed' => []];
+        $attempted = false;
+        try {
+            foreach ($preview['rows'] as $row) {
+                if ($row['status'] === PriceDiff::BLOCKED) {
+                    continue;
+                }
+                if ($row['status'] === PriceDiff::CONFIRM && ($source !== 'manual' || !isset($wanted[$row['tld']]))) {
+                    ++$result['held'];
+                    continue;
+                }
+                $attempted = true;
+                try {
+                    $this->applyRow($row, (int) $preview['registrar_id'], $preview['currency'], $source, $adminId, $store);
+                    ++$result['applied'];
+                } catch (ChangedSincePreview $e) {
+                    $result['changed'][] = $row['tld'];
+                    $this->log('warning', 'Enom price sync skipped ' . $row['tld'] . ': changed since the preview');
+                } catch (\Throwable $e) {
+                    $result['failed'][] = $row['tld'];
+                    $this->log('warning', 'Enom price sync could not write ' . $row['tld']);
+                }
+            }
+        } finally {
+            $store->unlock('enombalance_pricing_apply');
+            if ($attempted) {
+                $this->forgetCatalog();
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @param array{code: string, rate: float} $currency
+     */
+    private function applyRow(array $row, int $registrarId, array $currency, string $source, ?int $adminId, PriceStore $store): void
+    {
+        $tld = (string) $row['tld'];
+        if (PriceRules::isAeFamily($tld)) {
+            throw new \RuntimeException('the .ae family is never written');
+        }
+        if ((int) ($row['registrar_id'] ?? 0) !== $registrarId) {
+            throw new ChangedSincePreview();
+        }
+        foreach ($row['fields'] as $change) {
+            if (!is_float($change['new']) || !is_finite($change['new']) || $change['new'] <= 0.0) {
+                throw new \RuntimeException('a price of zero or below is never written');
+            }
+        }
+        $db = $this->di['db'];
+        if (!is_object($db) || !method_exists($db, 'transaction') || !method_exists($db, 'getRow')) {
+            throw new \RuntimeException('the database has no transaction support');
+        }
+        // The price write and its audit rows commit together or not at all.
+        $db->transaction(function () use ($row, $registrarId, $currency, $source, $adminId, $store, $tld, $db): void {
+            $this->writeRow($row, $registrarId, $currency, $source, $adminId, $store, $tld, $db);
+        });
+    }
+
+    /**
+     * Runs inside the transaction. The row is locked with SELECT ... FOR UPDATE and compared
+     * with the values the preview was built from, so an edit made after the preview is refused.
+     *
+     * @param array<string, mixed> $row
+     * @param array{code: string, rate: float} $currency
+     */
+    private function writeRow(array $row, int $registrarId, array $currency, string $source, ?int $adminId, PriceStore $store, string $tld, object $db): void
+    {
+        $domain = $this->di['mod_service']('servicedomain');
+        $now = $this->now();
+        $audit = function (string $field, ?string $old, ?string $new) use ($store, $tld, $source, $adminId, $currency, $now): void {
+            $store->audit('.' . $tld, $field, $old, $new, $source, $adminId, $currency['code'], $currency['rate'], $now);
+        };
+
+        if ($row['action'] === 'add') {
+            $existing = $db->getRow('SELECT id FROM tld WHERE tld = :tld FOR UPDATE', [':tld' => '.' . $tld]);
+            if (is_array($existing) && $existing !== []) {
+                throw new ChangedSincePreview();
+            }
+            $data = [
+                'tld' => '.' . $tld,
+                'tld_registrar_id' => $registrarId,
+                'allow_register' => true,
+                'allow_transfer' => (bool) ($row['allow_transfer'] ?? false),
+                'require_transfer_code' => true,
+                'active' => true,
+                'min_years' => (int) ($row['min_years'] ?? 1),
+            ];
+            foreach (PriceDiff::COLUMNS as $field => $column) {
+                $data[$column] = $row['fields'][$field]['new'];
+            }
+            $domain->tldCreate($data);
+            foreach (PriceDiff::COLUMNS as $field => $column) {
+                $audit($column, null, self::money($row['fields'][$field]['new']));
+            }
+
+            return;
+        }
+
+        $locked = $db->getRow(
+            'SELECT id, tld, tld_registrar_id, price_registration, price_renew, price_transfer, active FROM tld WHERE id = :id FOR UPDATE',
+            [':id' => (int) $row['fb_id']]
+        );
+        if (!self::matchesPreview(is_array($locked) ? $locked : [], $row, $registrarId, $tld)) {
+            throw new ChangedSincePreview();
+        }
+        $model = $db->load('Tld', (int) $row['fb_id']);
+        if (!is_object($model)) {
+            throw new ChangedSincePreview();
+        }
+
+        if ($row['action'] === 'disable') {
+            $domain->tldUpdate($model, ['active' => 0]);
+            $audit('active', '1', '0');
+
+            return;
+        }
+
+        $data = [];
+        foreach ($row['fields'] as $field => $change) {
+            $data[PriceDiff::COLUMNS[$field]] = $change['new'];
+        }
+        $domain->tldUpdate($model, $data);
+        foreach ($row['fields'] as $field => $change) {
+            $audit(PriceDiff::COLUMNS[$field], self::money($change['old']), self::money($change['new']));
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $locked
+     * @param array<string, mixed> $row
+     */
+    private static function matchesPreview(array $locked, array $row, int $registrarId, string $tld): bool
+    {
+        if ($locked === [] || !isset($row['current']) || !is_array($row['current'])) {
+            return false;
+        }
+        if ((int) ($locked['id'] ?? 0) !== (int) $row['fb_id']
+            || (int) ($locked['tld_registrar_id'] ?? 0) !== $registrarId
+            || PriceRules::normalize((string) ($locked['tld'] ?? '')) !== $tld
+            || !empty($locked['active']) !== (bool) $row['current']['active']) {
+            return false;
+        }
+        foreach (PriceDiff::COLUMNS as $field => $column) {
+            if (self::money((float) ($locked[$column] ?? 0)) !== self::money((float) $row['current'][$field])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Enom prices are USD. FOSSBilling stores TLD prices in the default currency, so a
+     * non-USD default is converted with the FOSSBilling USD rate, or the sync refuses.
+     *
+     * @return array{code: string, rate: float}
+     */
+    private function pricingCurrency(): array
+    {
+        // Currency\Service::getBaseCurrencyRate() reads a repository that only getCurrencyRepository() sets.
+        $code = $this->defaultCurrencyCode();
+        if ($code === 'USD') {
+            return ['code' => 'USD', 'rate' => 1.0];
+        }
+        try {
+            $rate = (float) $this->di['mod_service']('currency')->getBaseCurrencyRate('USD');
+        } catch (\Throwable $e) {
+            $rate = 0.0;
+        }
+        if (!is_finite($rate) || $rate <= 0.0) {
+            throw new \FOSSBilling\InformationException('Enom prices are in USD and the default currency is ' . $code . '. Add USD with a current rate in FOSSBilling before the sync can run.');
+        }
+
+        return ['code' => $code, 'rate' => $rate];
+    }
+
+    private function defaultCurrencyCode(): string
+    {
+        try {
+            $default = $this->di['mod_service']('currency')->getCurrencyRepository()->findDefault();
+        } catch (\Throwable $e) {
+            $default = null;
+        }
+        if (!is_object($default) || !method_exists($default, 'getCode') || trim((string) $default->getCode()) === '') {
+            throw new \FOSSBilling\InformationException('FOSSBilling has no default currency');
+        }
+
+        return strtoupper(trim((string) $default->getCode()));
+    }
+
+    /**
+     * @return list<array{id: int, tld: string, enom: bool, active: bool, price: array<string, float>}>
+     */
+    private function billingTlds(int $registrarId): array
+    {
+        $rows = $this->di['db']->getAll('SELECT id, tld, tld_registrar_id, price_registration, price_renew, price_transfer, active FROM tld ORDER BY id ASC');
+        $out = [];
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            $out[] = [
+                'id' => (int) $row['id'],
+                'tld' => (string) $row['tld'],
+                'enom' => (int) $row['tld_registrar_id'] === $registrarId,
+                'active' => !empty($row['active']),
+                'price' => [
+                    'register' => (float) $row['price_registration'],
+                    'renew' => (float) $row['price_renew'],
+                    'transfer' => (float) $row['price_transfer'],
+                ],
+            ];
+        }
+
+        return $out;
+    }
+
+    private function ranToday(PriceStore $store): bool
+    {
+        $last = $store->lastRun('cron');
+        $time = $last !== null ? strtotime($last) : false;
+
+        return $time !== false && $time > time() - 23 * 3600;
+    }
+
+    private function forgetCatalog(): void
+    {
+        if (isset($this->di['cache'])) {
+            (new BalanceCache($this->di['cache']))->forget(PriceCatalog::CACHE_KEY);
+        }
+    }
+
+    private function store(): PriceStore
+    {
+        return new PriceStore($this->di['db']);
+    }
+
+    private function now(): string
+    {
+        return date('Y-m-d H:i:s');
+    }
+
+    private static function money(?float $value): ?string
+    {
+        return $value === null ? null : number_format($value, 2, '.', '');
+    }
+
+    private function log(string $level, string $message): void
+    {
+        try {
+            $logger = $this->di['logger'] ?? null;
+            if (is_object($logger) && method_exists($logger, $level)) {
+                $logger->{$level}($message);
+            }
+        } catch (\Throwable $e) {
+            return;
+        }
+    }
+
     public static function alertRecipient(?string $companyEmail, ?string $cronEmail): ?string
     {
         $to = trim((string) $companyEmail);
@@ -133,6 +588,15 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         }
 
         return $to;
+    }
+
+    private function assertPricingManage(): void
+    {
+        $staff = isset($this->di['mod_service']) ? $this->di['mod_service']('staff') : null;
+        if (!is_object($staff) || !method_exists($staff, 'checkPermissionsAndThrowException')) {
+            throw new \FOSSBilling\InformationException('You need the "enombalance.manage" permission to perform this action', null, 403);
+        }
+        $staff->checkPermissionsAndThrowException('enombalance', 'manage');
     }
 
     /**

@@ -55,11 +55,114 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         if ($threshold !== '' && !is_numeric($threshold)) {
             throw new \FOSSBilling\InformationException('Threshold must be a number');
         }
-        $this->di['mod_service']('extension')->setConfig([
-            'ext' => 'mod_enombalance',
-            'low_balance_threshold' => $threshold,
+        $this->saveConfig(['low_balance_threshold' => $threshold]);
+
+        return true;
+    }
+
+    /**
+     * @return array{auto_apply: bool, blocklist_extra: string}
+     */
+    public function pricing_settings(): array
+    {
+        $this->checkPermissions('enombalance', 'manage');
+
+        return $this->getService()->pricingSettings();
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function pricing_update_settings($data): bool
+    {
+        $this->checkPermissions('enombalance', 'manage');
+        $this->requireCsrf();
+        $extra = \Box\Mod\Enombalance\PriceRules::parseExtra((string) ($data['blocklist_extra'] ?? ''));
+        $this->saveConfig([
+            'pricing_auto_apply' => !empty($data['auto_apply']) ? '1' : '0',
+            'pricing_blocklist_extra' => implode(' ', $extra),
         ]);
 
         return true;
+    }
+
+    /**
+     * Read-only on FOSSBilling. Reads Enom prices only.
+     *
+     * @return array<string, mixed>
+     */
+    public function pricing_preview(): array
+    {
+        $this->checkPermissions('enombalance', 'manage');
+
+        return $this->getService()->pricingPreview();
+    }
+
+    /**
+     * Writes the rows of the preview that are not blocked.
+     *
+     * @param array<string, mixed> $data fingerprint from the preview, confirm = TLDs confirmed by hand
+     * @return array{applied: int, held: int, failed: list<string>}
+     */
+    public function pricing_apply($data): array
+    {
+        $this->checkPermissions('enombalance', 'manage');
+        $this->requireCsrf();
+        $confirm = $data['confirm'] ?? [];
+        if (is_string($confirm)) {
+            $confirm = explode(',', $confirm);
+        }
+        $confirm = is_array($confirm) ? array_values(array_filter(array_map('strval', $confirm), static fn (string $tld): bool => trim($tld) !== '')) : [];
+
+        return $this->getService()->pricingApply(
+            trim((string) ($data['fingerprint'] ?? '')),
+            $confirm,
+            (int) $this->getIdentity()->id
+        );
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function pricing_audit(): array
+    {
+        $this->checkPermissions('enombalance', 'manage');
+
+        return $this->getService()->pricingAudit();
+    }
+
+    /**
+     * The core checks the token for browser sessions, but removes it from $data and skips the
+     * check when CSRF prevention is off. Price writes always require it.
+     */
+    private function requireCsrf(): void
+    {
+        $di = $this->getDi();
+        $request = $di['request'] ?? null;
+        $token = null;
+        if (is_object($request)) {
+            $token = $request->request->get('CSRFToken') ?? $request->headers->get('X-CSRF-TOKEN');
+            if (!is_string($token)) {
+                $json = json_decode((string) $request->getContent(), true);
+                $token = is_array($json) ? ($json['CSRFToken'] ?? null) : null;
+            }
+        }
+        $session = $di['session'] ?? null;
+        $expected = is_object($session) ? $session->get('csrf_token') : null;
+        if (!is_string($token) || !is_string($expected) || $expected === '' || !hash_equals($expected, $token)) {
+            throw new \FOSSBilling\InformationException('CSRF token invalid', null, 403);
+        }
+    }
+
+    /**
+     * Extension::setConfig replaces the whole config, so the other module settings are kept here.
+     *
+     * @param array<string, string> $values
+     */
+    private function saveConfig(array $values): void
+    {
+        $current = $this->getDi()['mod_config']('enombalance') ?: [];
+        unset($current['ext']);
+        $this->getDi()['mod_service']('extension')->setConfig(array_merge($current, $values, ['ext' => 'mod_enombalance']));
     }
 }

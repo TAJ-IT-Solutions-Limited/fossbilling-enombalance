@@ -1,6 +1,6 @@
 {% extends request.ajax ? 'layout_blank.html.twig' : 'layout_default.html.twig' %}
 
-{% block meta_title %}Enom balance{% endblock %}
+{% block meta_title %}Enom Tools{% endblock %}
 
 {% block content %}
 {% set settings = admin.enombalance_settings() %}
@@ -13,6 +13,13 @@
             <p class="text-muted">Leave empty to disable the alert. Below this amount the dashboard card shows a low-balance badge and admins receive one email per day.</p>
             <button class="btn btn-primary" type="submit">Save</button>
         </form>
+    </div>
+</div>
+<div class="card mt-3" lang="en">
+    <div class="card-header"><h3 class="card-title">Enom price sync</h3></div>
+    <div class="card-body">
+        <p class="text-muted">Copies the retail prices set in the Enom reseller panel into the FOSSBilling TLD list. Preview first; nothing is written until you apply.</p>
+        <a class="btn btn-secondary" href="{{ 'enombalance/pricing'|url }}">Open price sync</a>
     </div>
 </div>
 {% endblock %}

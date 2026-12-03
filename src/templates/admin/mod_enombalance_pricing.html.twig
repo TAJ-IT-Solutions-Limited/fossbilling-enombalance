@@ -1,0 +1,127 @@
+{% extends request.ajax ? 'layout_blank.html.twig' : 'layout_default.html.twig' %}
+
+{% block meta_title %}Enom Tools: price sync{% endblock %}
+
+{% block content %}
+<div class="card mb-3" lang="en">
+    <div class="card-header"><h3 class="card-title">Enom price sync</h3></div>
+    <div class="card-body">
+        <p class="text-muted">Prices come from the retail prices set in the Enom reseller panel under Account Settings, Domain Pricing: one year each for register, renew and transfer. Cost is used only for the safety checks. Only TLDs whose registrar is Enom are changed. The .ae family is never touched.</p>
+        <a class="btn btn-primary" href="{{ 'enombalance/pricing'|url }}?preview=1">Preview sync</a>
+        <a class="btn btn-link" href="{{ 'extension/settings/enombalance'|url }}">Balance settings</a>
+    </div>
+</div>
+
+{% if preview %}
+    {% if not preview.ok %}
+<div class="alert alert-danger" role="alert" lang="en">{{ preview.error }}</div>
+    {% else %}
+<div class="card mb-3" lang="en">
+    <div class="card-header"><h3 class="card-title">Preview</h3></div>
+    <div class="card-body">
+        <p>
+            Read at {{ preview.generated_at }}.
+            Prices are written in {{ preview.currency.code }}.
+            {% if preview.currency.code != 'USD' %}Converted from USD at 1 USD = {{ preview.currency.rate|number_format(6, '.', '') }} {{ preview.currency.code }}, the FOSSBilling rate.{% endif %}
+        </p>
+        <p>
+            Add {{ preview.summary.add }} · Update {{ preview.summary.update }} · Disable {{ preview.summary.disable }} · Skipped {{ preview.summary.skip }} · Reported {{ preview.summary.report }} · Unchanged {{ preview.summary.unchanged }}<br>
+            Ready {{ preview.summary.ready }} · Needs confirm {{ preview.summary.confirm }} · Blocked {{ preview.summary.blocked }}
+        </p>
+        <form action="{{ 'enombalance/pricing_apply'|api_url(role: 'admin') }}" {{ fb_api_form({message: 'Prices applied'|trans, redirect: 'enombalance/pricing'|url}) }}>
+            <input type="hidden" name="fingerprint" value="{{ preview.fingerprint }}">
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>TLD</th>
+                            <th>Action</th>
+                            <th>Register</th>
+                            <th>Renew</th>
+                            <th>Transfer</th>
+                            <th>Terms of an add</th>
+                            <th>Status</th>
+                            <th>Reason</th>
+                            <th>Confirm</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    {% for row in preview.rows %}
+                        <tr>
+                            <td>.{{ row.tld }}</td>
+                            <td>{{ row.action }}</td>
+                            {% for field in ['register', 'renew', 'transfer'] %}
+                            <td>{% if row.fields[field] is defined %}{{ row.fields[field].old is null ? 'new' : row.fields[field].old|number_format(2, '.', '') }} → {{ row.fields[field].new is null ? 'invalid' : row.fields[field].new|number_format(2, '.', '') }}{% endif %}</td>
+                            {% endfor %}
+                            <td>{% if row.action == 'add' %}Min {{ row.min_years }} {{ row.min_years == 1 ? 'year' : 'years' }}, transfer {{ row.allow_transfer ? 'allowed' : 'not allowed' }}{% endif %}</td>
+                            <td>{{ row.status }}</td>
+                            <td>{{ row.reasons|join('; ') }}</td>
+                            <td>{% if row.status == 'confirm' %}<input type="checkbox" name="confirm[]" value="{{ row.tld }}" aria-label="Confirm .{{ row.tld }}">{% endif %}</td>
+                        </tr>
+                    {% else %}
+                        <tr><td colspan="9">No changes.</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="text-muted">Apply writes the ready rows and the rows you confirm. Blocked rows are never written. If Enom or FOSSBilling prices change after this preview, Apply refuses and asks for a new preview. A TLD row edited in FOSSBilling while Apply runs is not written and is listed as changed since the preview.</p>
+            <button class="btn btn-danger" type="submit">Apply</button>
+        </form>
+    </div>
+</div>
+    {% endif %}
+{% endif %}
+
+<div class="card mb-3" lang="en">
+    <div class="card-header"><h3 class="card-title">Price sync settings</h3></div>
+    <div class="card-body">
+        <form action="{{ 'enombalance/pricing_update_settings'|api_url(role: 'admin') }}" {{ fb_api_form({message: 'Settings saved'|trans, redirect: 'enombalance/pricing'|url}) }}>
+            <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="auto_apply" name="auto_apply" value="1"{% if pricing_settings.auto_apply %} checked{% endif %}>
+                <label class="form-check-label" for="auto_apply">Apply from the daily cron</label>
+            </div>
+            <p class="text-muted">Off: the daily cron only builds the preview and logs it. On: it applies the ready rows. Rows that need a confirm are never applied by cron.</p>
+            <label for="blocklist_extra">Extra blocklist</label>
+            <textarea id="blocklist_extra" class="form-control" name="blocklist_extra" rows="3">{{ pricing_settings.blocklist_extra }}</textarea>
+            <p class="text-muted">TLDs separated by spaces or commas. This list adds to the built-in blocklist; it cannot remove from it.</p>
+            <button class="btn btn-primary" type="submit">Save</button>
+        </form>
+    </div>
+</div>
+
+<div class="card" lang="en">
+    <div class="card-header"><h3 class="card-title">Audit log, last 100 entries</h3></div>
+    <div class="card-body">
+        <div class="table-responsive">
+            <table class="table table-sm">
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>TLD</th>
+                        <th>Field</th>
+                        <th>Old</th>
+                        <th>New</th>
+                        <th>Source</th>
+                        <th>Admin</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for entry in audit %}
+                    <tr>
+                        <td>{{ entry.created_at }}</td>
+                        <td>{{ entry.tld }}</td>
+                        <td>{{ entry.field }}</td>
+                        <td>{{ entry.old_value }}</td>
+                        <td>{{ entry.new_value }}</td>
+                        <td>{{ entry.source }}</td>
+                        <td>{{ entry.admin_id }}</td>
+                    </tr>
+                {% else %}
+                    <tr><td colspan="7">No price changes yet.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

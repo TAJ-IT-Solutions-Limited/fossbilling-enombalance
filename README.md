@@ -1,6 +1,8 @@
-# Enom balance
+# Enom Tools
 
-Admin dashboard card for the Enom registrar already configured in FOSSBilling.
+FOSSBilling module for the Enom registrar already configured in FOSSBilling. It has two parts: the admin balance card and a retail price sync. The module id stays `enombalance`.
+
+## Balance card
 
 The card is rendered in the `admin.theme.content.before` slot, which is the top of every admin page, including the dashboard shown after login. FOSSBilling 0.8.9 does not have a separate admin-dashboard widget slot.
 
@@ -12,6 +14,55 @@ Showing the card needs the `manage` permission of this module, like refresh and 
 
 Copy is English and Arabic. A failure says "Could not read Enom balance" and redacts credential-like text.
 
+## Price sync
+
+Enom Tools, Enom price sync (`/admin/enombalance/pricing`) copies the Enom retail prices into the FOSSBilling TLD list. The retail prices are the ones set in the Enom reseller panel under Account Settings, Domain Pricing. It needs the Enom registrar adapter 1.0.5 or later, which adds the read-only `getRetailPricing()` and `getProductCost()` methods. It sends `PE_GetRetailPricing`, and `PE_GetProductPrice` only when a cost is missing. It never sends a write command to Enom.
+
+- **Preview** reads Enom and the TLD table and writes nothing. Every row shows add, update, disable, report or skip, the old and new value for register, renew and transfer, and a reason when the row is blocked. An add also shows its terms: the minimum years and whether transfer is allowed.
+- **Apply** needs the `enombalance` `manage` permission and the CSRF token. It reads Enom again and refuses when the result differs from the preview the admin saw. The fingerprint it compares covers the whole write plan: each row's FOSSBilling id, the Enom registrar id, the values the row was built from, the new prices, and the minimum years and transfer setting of an add. Each TLD is then written in its own database transaction. The row is locked with `SELECT ... FOR UPDATE` and compared with the preview values. If another admin changed it meanwhile, or an add's TLD now exists, that row is not written and Apply reports it as changed since the preview, so run Preview again. The price and its audit rows commit together; if one audit row fails, the price change is rolled back. The catalog cache is cleared after every Apply that tried a write. It writes only rows that are not blocked, and rows that need a confirm only when their box is ticked. Each changed price is written to the audit log. The page shows the last 100 entries.
+- **Daily cron** runs once a day from the admin cron, with its own lock and separate from the balance check. With `auto_apply` off, the default, it only builds the preview and stores the summary. With `auto_apply` on, it writes ready rows and still holds every row that needs a confirm.
+
+Rules:
+
+- Only TLDs whose FOSSBilling registrar is Enom are changed. The `.ae` family is never changed.
+- An empty or zero Enom retail price skips the TLD. The sync never falls back to the cost or to 0.
+- A retail price below the Enom cost, or an unknown cost, blocks the row.
+- A change of more than 30%, or an old price of 0, needs a confirm. A first-time add is exempt.
+- A TLD that Enom no longer offers for registration is proposed for disable, with a confirm.
+- A blocklisted TLD is never added. An active TLD that is on the blocklist is reported, not disabled. The hard-coded blocklist covers adult, gambling, regulated, political or religious, residency and verification TLDs, the professional `*.pro` names, IDN (`xn--`) and any TLD with an Enom cost above 200 USD. The settings list can only add TLDs to it.
+- Enom prices are USD. When the FOSSBilling default currency is not USD, prices are converted with the FOSSBilling USD rate, and the preview shows that rate. Without a USD rate the sync refuses. The cost check is done in USD before conversion.
+- A converted price that rounds to 0.00 or below, or is not a finite number, blocks the row.
+
+The audit and run tables (`mod_enombalance_price_audit`, `mod_enombalance_price_run`) are created on install, and on the first apply or cron run after an upgrade from 1.0.0.
+
+## Catalog API
+
+`GET /api/guest/enombalance/catalog` returns the active TLDs that can be registered, from every registrar, at the FOSSBilling prices. It leaves out cost, registrar and blocklisted TLDs. The catalog covers every registrar by design: it lists what FOSSBilling sells, not only the Enom TLDs that the price sync manages. The result is cached for 10 minutes and the core `api_guest` rate limit applies.
+
+```json
+{
+  "result": [
+    {
+      "tld": ".com",
+      "register": "12.00",
+      "renew": "18.00",
+      "transfer": "22.00",
+      "currency": "USD",
+      "updated_at": "2026-12-03T10:00:00+00:00"
+    }
+  ],
+  "error": null
+}
+```
+
+`transfer` is `null` when the TLD does not allow transfers.
+
+## Package
+
 This repository stays private until Simon says to publish.
 
 `php bin/package.php` writes `dist/enombalance-<version>.tar` for cPanel. The archive has no wrapping folder. Extract it so `manifest.json` lands at `modules/Enombalance/manifest.json`. It omits `preview/` and `tests/`, and the file contents are LF. Activate it with the admin API `extension/activate` using `type` `mod` and `id` `enombalance`. Building the archive does not install it.
+
+## Limitations
+
+- The price sync page is English, like the settings page. The balance card is English and Arabic.
