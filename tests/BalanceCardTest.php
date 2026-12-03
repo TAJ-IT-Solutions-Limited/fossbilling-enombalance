@@ -137,13 +137,16 @@ final class BalanceCardTest extends TestCase
         self::assertStringNotContainsString('_makeRequest', $source);
     }
 
-    public function testSettingsAndRefreshRequireManage(): void
+    public function testCardSettingsAndRefreshRequireManage(): void
     {
         $api = file_get_contents(dirname(__DIR__) . '/src/Api/Admin.php');
         $service = file_get_contents(dirname(__DIR__) . '/src/Service.php');
         self::assertIsString($api);
         self::assertIsString($service);
-        self::assertSame(3, substr_count($api, "checkPermissions('enombalance', 'manage')"));
+        self::assertSame(4, substr_count($api, "checkPermissions('enombalance', 'manage')"));
+        self::assertMatchesRegularExpression("/function card\(\): array\s*\{\s*\\\$this->checkPermissions\('enombalance', 'manage'\);/", $api);
+        self::assertStringContainsString("checkPermissionsAndThrowException('enombalance', 'manage')", $service);
+        self::assertStringNotContainsString("method_exists(\$staff, 'checkPermissions')", $service);
         self::assertStringContainsString("'manage' => []", $service);
         self::assertStringContainsString("'manage_settings' => []", $service);
     }

@@ -3,6 +3,12 @@
 declare(strict_types=1);
 
 namespace FOSSBilling {
+    if (!class_exists(Exception::class)) {
+        class Exception extends \Exception
+        {
+        }
+    }
+
     if (!interface_exists(InjectionAwareInterface::class)) {
         interface InjectionAwareInterface
         {
@@ -99,6 +105,24 @@ namespace Box\Mod\Enombalance {
         }
     }
 
+    final class StaffPermissions
+    {
+        /** @var list<array{0: string, 1: string}> */
+        public array $checks = [];
+
+        public function __construct(private bool $allow = true)
+        {
+        }
+
+        public function checkPermissionsAndThrowException(string $module, string $key, ?string $constraint = null, mixed $member = null): void
+        {
+            $this->checks[] = [$module, $key];
+            if (!$this->allow) {
+                throw new \RuntimeException('You do not have permission to perform this action');
+            }
+        }
+    }
+
     /**
      * Runs the module service against the real Symfony cache adapters that FOSSBilling 0.8.9 uses.
      */
@@ -120,8 +144,9 @@ namespace Box\Mod\Enombalance {
         /**
          * @return array{0: Service, 1: CountingAdapter, 2: Mailbox, 3: list<string>}
          */
-        private static function service(CacheItemPoolInterface $cache, ?TestClock $clock = null, string $threshold = '70'): array
+        private static function service(CacheItemPoolInterface $cache, ?TestClock $clock = null, string $threshold = '70', ?object $staff = null): array
         {
+            $staff ??= new StaffPermissions();
             $adapter = new CountingAdapter();
             $mail = new Mailbox();
             $log = new class {
@@ -151,6 +176,7 @@ namespace Box\Mod\Enombalance {
                     }
                 },
                 'email' => $mail,
+                'staff' => $staff,
                 'servicedomain' => new class($adapter) {
                     public function __construct(private CountingAdapter $adapter)
                     {
@@ -276,6 +302,47 @@ namespace Box\Mod\Enombalance {
             self::assertSame([], $mail->sent);
             self::assertSame(12, $adapter->reads);
             self::assertContains('Enom balance alert was not sent', $log->lines);
+        }
+
+        public function testTheCardAsksTheStaffServiceForManage(): void
+        {
+            $staff = new StaffPermissions();
+            [$service] = self::service(new ArrayAdapter(), null, '70', $staff);
+            $service->card();
+            $service->card(true, 4);
+            self::assertSame([['enombalance', 'manage'], ['enombalance', 'manage']], $staff->checks);
+        }
+
+        public function testAStaffMemberWithoutManageGetsNoCardAndNoRead(): void
+        {
+            $staff = new StaffPermissions(false);
+            [$service, $adapter] = self::service(new ArrayAdapter(), null, '70', $staff);
+            try {
+                $service->card();
+                self::fail('the card was shown without the manage permission');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('permission', $e->getMessage());
+            }
+            self::assertSame(0, $adapter->reads);
+        }
+
+        public function testTheCardFailsClosedWithoutTheStaffPermissionCheck(): void
+        {
+            foreach ([new class {
+            }, new class {
+                public function checkPermissions(string $module, string $key): void
+                {
+                }
+            }] as $staff) {
+                [$service, $adapter] = self::service(new ArrayAdapter(), null, '70', $staff);
+                try {
+                    $service->card();
+                    self::fail('the card was shown without a permission check');
+                } catch (\FOSSBilling\Exception $e) {
+                    self::assertSame('Enom balance permission check is not available', $e->getMessage());
+                }
+                self::assertSame(0, $adapter->reads);
+            }
         }
 
         public function testCacheCallsUseThePsr6ApiOnly(): void

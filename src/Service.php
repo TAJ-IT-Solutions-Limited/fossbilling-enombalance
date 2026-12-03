@@ -135,15 +135,17 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         return $to;
     }
 
+    /**
+     * FOSSBilling 0.8.9 Staff service: checkPermissionsAndThrowException() throws when the
+     * logged-in admin lacks the permission. Without that service nothing is shown.
+     */
     private function assertManage(): void
     {
-        if (!isset($this->di['mod_service'])) {
-            return;
+        $staff = isset($this->di['mod_service']) ? $this->di['mod_service']('staff') : null;
+        if (!is_object($staff) || !method_exists($staff, 'checkPermissionsAndThrowException')) {
+            throw new \FOSSBilling\Exception('Enom balance permission check is not available');
         }
-        $staff = $this->di['mod_service']('staff');
-        if (is_object($staff) && method_exists($staff, 'checkPermissions')) {
-            $staff->checkPermissions('enombalance', 'manage');
-        }
+        $staff->checkPermissionsAndThrowException('enombalance', 'manage');
     }
 
     /**

@@ -8,6 +8,8 @@ The module does not ask for an API token. It loads the existing Enom `TldRegistr
 
 The card, the refresh limit, the hourly cron gate and the daily alert marker are kept in the FOSSBilling cache (`$di['cache']`, a Symfony PSR-6 pool in 0.8.9). The day marker is stored before the email is sent. If the cache cannot store it, no email is sent. Clearing the FOSSBilling cache resets all four, so the next page load or cron run reads Enom again and can send that day's alert once more. 1.0.0 called `get($key)` and `set()`, which the 0.8.9 pool does not have, so nothing was cached; 1.0.1 fixes that.
 
+Showing the card needs the `manage` permission of this module, like refresh and settings. The `card` endpoint checks it, and the service asks the FOSSBilling Staff service with `checkPermissionsAndThrowException('enombalance', 'manage')`. If that check is not available, no card is shown. 1.0.0 called a Staff method that does not exist in 0.8.9, so the card skipped the check; 1.0.1 fixes that.
+
 Copy is English and Arabic. A failure says "Could not read Enom balance" and redacts credential-like text.
 
 This repository stays private until Simon says to publish.
