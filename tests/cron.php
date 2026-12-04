@@ -213,7 +213,7 @@ check($lowAdapter->calls === 1, 'cron reads the balance once');
 $low->checkBalanceFromCron();
 check(count($lowMail->sent) === 1, 'a second cron run inside the hour does not send again');
 check($lowAdapter->calls === 1, 'a second cron run inside the hour does not read Enom again');
-unset($lowCache->data['enombalance.cron'], $lowCache->data['enombalance.card']);
+unset($lowCache->data['enombalance.cron'], $lowCache->data[Service::READING_KEY]);
 $low->checkBalanceFromCron();
 check(count($lowMail->sent) === 1, 'the same day does not send a second email');
 

@@ -52,8 +52,8 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     {
         $this->checkPermissions('enombalance', 'manage');
         $threshold = trim((string) ($data['low_balance_threshold'] ?? ''));
-        if ($threshold !== '' && !is_numeric($threshold)) {
-            throw new \FOSSBilling\InformationException('Threshold must be a number');
+        if ($threshold !== '' && $threshold !== '0' && \Box\Mod\Enombalance\BalanceCard::threshold($threshold) === null) {
+            throw new \FOSSBilling\InformationException('Threshold must be a number above zero, such as 500 or 1,500.00');
         }
         $this->saveConfig(['low_balance_threshold' => $threshold]);
 

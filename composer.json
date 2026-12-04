@@ -8,11 +8,16 @@
   },
   "require-dev": {
     "phpunit/phpunit": "^11.5",
-    "twig/twig": "^3.14",
+        "twig/twig": "3.30.0",
     "symfony/cache": "^7.4",
     "psr/clock": "^1.0"
   },
-  "autoload": {
+    "config": {
+        "platform": {
+            "php": "8.2.0"
+        }
+    },
+    "autoload": {
     "psr-4": {
       "Box\\Mod\\Enombalance\\": "src/"
     }

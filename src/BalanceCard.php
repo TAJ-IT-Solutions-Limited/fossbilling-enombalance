@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 /**
- * Pure dashboard card for one GetBalance result.
+ * One GetBalance result: the raw reading that is cached, and the dashboard card made from it
+ * in the reader's language.
  *
  * Copyright 2026 TAJHOST (https://tajhost.com)
  * SPDX-License-Identifier: Apache-2.0
@@ -16,86 +17,140 @@ final class BalanceCard
     public const CACHE_SECONDS = 900;
 
     /**
-     * @param array<string, mixed> $result
-     * @return array<string, mixed>
+     * Every card has these keys, so the widget renders under strict_variables.
      */
-    public static function fromResult(array $result, string $locale, \DateTimeImmutable $updatedAt): array
-    {
-        $arabic = str_starts_with(strtolower($locale), 'ar');
-        if (empty($result['ok']) || !self::hasAmount($result['balance'] ?? null)) {
-            return self::errorCard($result, $arabic, $updatedAt);
-        }
+    public const KEYS = ['state', 'locale', 'dir', 'title', 'balance', 'amount', 'available_label', 'detail', 'low', 'low_label', 'updated_at', 'refresh_in_progress', 'refresh_message'];
 
-        $balance = self::money($result['balance']);
-        $available = array_key_exists('available_balance', $result)
-            ? self::money($result['available_balance'])
-            : null;
+    /**
+     * The language-neutral reading. This is what the cache holds.
+     *
+     * @param array<string, mixed> $result
+     * @return array{ok: bool, amount: ?float, available: ?float, error: string, at: string}
+     */
+    public static function reading(array $result, \DateTimeImmutable $at): array
+    {
+        $amount = self::number($result['balance'] ?? null);
+        $ok = !empty($result['ok']) && $amount !== null;
 
         return [
-            'state' => 'ok',
-            'locale' => $arabic ? 'ar' : 'en',
-            'dir' => $arabic ? 'rtl' : 'ltr',
-            'title' => $arabic
-                ? 'رصيد Enom: ' . $balance . ' (تم التحديث ' . $updatedAt->format('H:i') . ')'
-                : 'Enom balance: ' . $balance . ' (updated ' . $updatedAt->format('H:i') . ')',
-            'available' => $available,
-            'available_label' => $available === null
-                ? null
-                : ($arabic ? 'المتاح للشراء: ' . $available : 'Available for purchases: ' . $available),
-            'low' => false,
-            'low_label' => $arabic ? 'الرصيد منخفض' : 'Low balance',
-            'updated_at' => $updatedAt->format('H:i'),
-            'balance' => $balance,
+            'ok' => $ok,
+            'amount' => $ok ? $amount : null,
+            'available' => $ok ? self::number($result['available_balance'] ?? null) : null,
+            'error' => $ok ? '' : self::redactedError($result),
+            'at' => $at->format(\DATE_ATOM),
         ];
     }
 
     /**
-     * @param array<string, mixed> $card
+     * A threshold is a finite number above zero. Anything else means no threshold.
+     */
+    public static function threshold(mixed $raw): ?float
+    {
+        $value = self::number($raw);
+
+        return $value !== null && $value > 0.0 ? $value : null;
+    }
+
+    /**
+     * @param array<string, mixed> $reading
+     */
+    public static function isLow(array $reading, ?float $threshold): bool
+    {
+        $threshold = self::threshold($threshold);
+        $amount = $reading['amount'] ?? null;
+
+        return $threshold !== null && !empty($reading['ok']) && is_float($amount) && is_finite($amount) && $amount < $threshold;
+    }
+
+    /**
+     * @param array<string, mixed> $reading
+     */
+    public static function shouldAlert(?float $threshold, array $reading, ?string $lastAlertDay, \DateTimeImmutable $now): bool
+    {
+        return self::isLow($reading, $threshold) && $lastAlertDay !== $now->format('Y-m-d');
+    }
+
+    /**
+     * @param array<string, mixed> $reading
      * @return array<string, mixed>
      */
-    public static function applyThreshold(array $card, ?float $threshold): array
+    public static function present(array $reading, string $locale, ?float $threshold): array
     {
-        if ($card['state'] !== 'ok' || $threshold === null || $threshold <= 0) {
+        $arabic = str_starts_with(strtolower($locale), 'ar');
+        $updated = self::time($reading['at'] ?? '');
+        $card = array_fill_keys(self::KEYS, null);
+        $card['locale'] = $arabic ? 'ar' : 'en';
+        $card['dir'] = $arabic ? 'rtl' : 'ltr';
+        $card['low'] = false;
+        $card['low_label'] = $arabic ? 'الرصيد منخفض' : 'Low balance';
+        $card['updated_at'] = $updated;
+        $card['refresh_in_progress'] = false;
+
+        if (empty($reading['ok']) || !is_float($reading['amount'] ?? null)) {
+            $card['state'] = 'error';
+            $card['title'] = $arabic ? 'تعذر قراءة رصيد Enom' : 'Could not read Enom balance';
+            $detail = (string) ($reading['error'] ?? '');
+            $card['detail'] = $detail === '' ? null : $detail;
+
             return $card;
         }
-        $amount = self::amount($card['balance'] ?? null);
-        $card['low'] = $amount !== null && $amount < $threshold;
-        if ($card['low']) {
-            $card['state'] = 'low';
+
+        $balance = self::money($reading['amount']);
+        $card['balance'] = $balance;
+        $card['amount'] = $reading['amount'];
+        $card['title'] = $arabic
+            ? 'رصيد Enom: ' . $balance . ' (تم التحديث ' . $updated . ')'
+            : 'Enom balance: ' . $balance . ' (updated ' . $updated . ')';
+        if (is_float($reading['available'] ?? null)) {
+            $available = self::money($reading['available']);
+            $card['available_label'] = $arabic ? 'المتاح للشراء: ' . $available : 'Available for purchases: ' . $available;
         }
+        $card['low'] = self::isLow($reading, $threshold);
+        $card['state'] = $card['low'] ? 'low' : 'ok';
 
         return $card;
     }
 
-    public static function shouldAlert(?float $threshold, array $card, ?string $lastAlertDay, \DateTimeImmutable $now): bool
+    /**
+     * The alert email does not follow the language of whoever triggered the read.
+     *
+     * @param array<string, mixed> $reading
+     * @return array{subject: string, body: string}
+     */
+    public static function alertText(array $reading, float $threshold): array
     {
-        if ($threshold === null || $threshold <= 0 || ($card['state'] ?? '') !== 'low') {
-            return false;
-        }
+        $balance = self::money((float) ($reading['amount'] ?? 0.0));
+        $limit = self::money($threshold);
 
-        return $lastAlertDay !== $now->format('Y-m-d');
-    }
-
-    private static function hasAmount(mixed $value): bool
-    {
-        return $value !== null && $value !== '' && is_numeric($value);
+        return [
+            'subject' => 'Low Enom balance — رصيد Enom منخفض',
+            'body' => 'Enom balance: ' . $balance . ', below the threshold of ' . $limit . ".\n"
+                . 'رصيد Enom: ' . $balance . '، أقل من الحد ' . $limit . '.',
+        ];
     }
 
     /**
-     * @param array<string, mixed> $result
-     * @return array<string, mixed>
+     * Enom sends amounts as text, with or without thousands separators ("1,500.00").
      */
-    private static function errorCard(array $result, bool $arabic, \DateTimeImmutable $updatedAt): array
+    public static function number(mixed $value): ?float
     {
-        return [
-            'state' => 'error',
-            'locale' => $arabic ? 'ar' : 'en',
-            'dir' => $arabic ? 'rtl' : 'ltr',
-            'title' => $arabic ? 'تعذر قراءة رصيد Enom' : 'Could not read Enom balance',
-            'detail' => self::redactedError($result),
-            'low' => false,
-            'updated_at' => $updatedAt->format('H:i'),
-        ];
+        if (is_int($value) || is_float($value)) {
+            $number = (float) $value;
+        } elseif (is_string($value)) {
+            $text = trim($value);
+            $text = str_starts_with($text, '$') ? substr($text, 1) : $text;
+            if (preg_match('/^-?\d{1,3}(,\d{3})+(\.\d+)?$/', $text) === 1) {
+                $text = str_replace(',', '', $text);
+            }
+            if (preg_match('/^-?\d+(\.\d+)?$/', $text) !== 1) {
+                return null;
+            }
+            $number = (float) $text;
+        } else {
+            return null;
+        }
+
+        return is_finite($number) ? $number : null;
     }
 
     /**
@@ -112,28 +167,17 @@ final class BalanceCard
         return mb_substr($text, 0, 180);
     }
 
-    private static function money(mixed $value): string
+    private static function money(float $value): string
     {
-        if ($value === null || $value === '') {
-            return '$0.00';
-        }
-        if (!is_numeric($value)) {
-            return '$0.00';
-        }
-
-        return '$' . number_format((float) $value, 2, '.', '');
+        return '$' . number_format($value, 2, '.', ',');
     }
 
-    private static function amount(mixed $value): ?float
+    private static function time(mixed $at): string
     {
-        if (!is_string($value)) {
-            return null;
+        try {
+            return is_string($at) && $at !== '' ? (new \DateTimeImmutable($at))->format('H:i') : '';
+        } catch (\Throwable $e) {
+            return '';
         }
-        $number = ltrim($value, '$');
-        if (!is_numeric($number)) {
-            return null;
-        }
-
-        return (float) $number;
     }
 }

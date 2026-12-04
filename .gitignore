@@ -1,4 +1,4 @@
 /vendor/
 /dist/
 .phpunit.cache/
-composer.lock
+.phpunit.result.cache

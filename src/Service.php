@@ -17,6 +17,9 @@ use FOSSBilling\Interfaces\WidgetProviderInterface;
 
 class Service implements InjectionAwareInterface, WidgetProviderInterface
 {
+    /** The cached GetBalance reading. It holds no language, so each reader gets the card in their own. */
+    public const READING_KEY = 'enombalance.reading';
+
     protected ?\Pimple\Container $di = null;
 
     private EnomBalanceSource $source;
@@ -90,7 +93,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             return;
         }
         $now = ($this->clock)();
-        $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, fn (): array => $this->freshCard($now, $store));
+        $store->remember(self::READING_KEY, BalanceCard::CACHE_SECONDS, fn (): array => $this->freshReading($now, $store));
     }
 
     /**
@@ -114,22 +117,24 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         $this->assertManage();
         $now = ($this->clock)();
         $store = new BalanceCache($this->di['cache']);
+        $locale = $this->locale();
+        $threshold = $this->threshold();
         if (!$refresh) {
-            [$cached] = $store->remember('enombalance.card', BalanceCard::CACHE_SECONDS, fn (): array => $this->freshCard($now, $store));
+            [$reading] = $store->remember(self::READING_KEY, BalanceCard::CACHE_SECONDS, fn (): array => $this->freshReading($now, $store));
 
-            return $cached;
+            return BalanceCard::present($reading, $locale, $threshold);
         }
         $lock = RefreshLock::key($staffId);
         if ($store->locked($lock) || !$store->lock($lock, 60)) {
-            $cached = $store->get('enombalance.card');
+            $cached = $store->get(self::READING_KEY);
 
-            return RefreshLock::inProgress(is_array($cached) ? $cached : null);
+            return RefreshLock::inProgress(is_array($cached) ? BalanceCard::present($cached, $locale, $threshold) : null, $locale);
         }
 
-        $card = $this->freshCard($now, $store);
-        $store->put('enombalance.card', $card, BalanceCard::CACHE_SECONDS);
+        $reading = $this->freshReading($now, $store);
+        $store->put(self::READING_KEY, $reading, BalanceCard::CACHE_SECONDS);
 
-        return $card;
+        return BalanceCard::present($reading, $locale, $threshold);
     }
 
     /**
@@ -613,25 +618,24 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array{ok: bool, amount: ?float, available: ?float, error: string, at: string}
      */
-    private function freshCard(\DateTimeImmutable $now, BalanceCache $store): array
+    private function freshReading(\DateTimeImmutable $now, BalanceCache $store): array
     {
-        $card = BalanceCard::fromResult($this->readBalance(), $this->locale(), $now);
+        $reading = BalanceCard::reading($this->readBalance(), $now);
         $threshold = $this->threshold();
-        $card = BalanceCard::applyThreshold($card, $threshold);
         $alertKey = 'enombalance.alert.' . $now->format('Y-m-d');
-        if (BalanceCard::shouldAlert($threshold, $card, $store->locked($alertKey) ? $now->format('Y-m-d') : null, $now)) {
+        if ($threshold !== null && BalanceCard::shouldAlert($threshold, $reading, $store->locked($alertKey) ? $now->format('Y-m-d') : null, $now)) {
             // The day marker is stored before the email. If it cannot be stored, no email is sent,
             // so a broken cache cannot send the alert on every run.
             if ($store->lock($alertKey, 172800)) {
-                $this->notifyLowBalance($card);
+                $this->notifyLowBalance($reading, $threshold);
             } elseif (isset($this->di['logger'])) {
                 $this->di['logger']->warning('Enom balance alert was not sent');
             }
         }
 
-        return $card;
+        return $reading;
     }
 
     /**
@@ -652,12 +656,14 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         }
     }
 
+    /**
+     * The reader's language, read the way FOSSBilling 0.8.9 core modules read it.
+     */
     private function locale(): string
     {
         try {
-            $locale = $this->di['locale'] ?? null;
-            if (is_object($locale) && method_exists($locale, 'getLocale')) {
-                return (string) $locale->getLocale();
+            if (class_exists(\FOSSBilling\i18n::class) && isset($this->di['request'])) {
+                return (string) \FOSSBilling\i18n::getActiveLocale($this->di['request'], true, $this->di['cookie_queue'] ?? null);
             }
         } catch (\Throwable $e) {
             return 'en';
@@ -668,18 +674,13 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
 
     private function threshold(): ?float
     {
-        $raw = $this->getSettings()['low_balance_threshold'];
-        if ($raw === '' || !is_numeric($raw)) {
-            return null;
-        }
-
-        return (float) $raw;
+        return BalanceCard::threshold($this->getSettings()['low_balance_threshold']);
     }
 
     /**
-     * @param array<string, mixed> $card
+     * @param array<string, mixed> $reading
      */
-    private function notifyLowBalance(array $card): void
+    private function notifyLowBalance(array $reading, float $threshold): void
     {
         try {
             $system = $this->di['mod_service']('system');
@@ -694,9 +695,8 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
 
                 return;
             }
-            $subject = (string) ($card['low_label'] ?? 'Low balance');
-            $body = (string) ($card['title'] ?? $subject);
-            $this->di['mod_service']('email')->sendMail($to, $to, $subject, $body);
+            $text = BalanceCard::alertText($reading, $threshold);
+            $this->di['mod_service']('email')->sendMail($to, $to, $text['subject'], $text['body']);
         } catch (\Throwable $e) {
             if (isset($this->di['logger'])) {
                 $this->di['logger']->warning('Enom balance alert was not sent');

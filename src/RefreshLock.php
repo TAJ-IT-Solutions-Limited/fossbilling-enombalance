@@ -17,17 +17,14 @@ final class RefreshLock
     }
 
     /**
-     * @param array<string, mixed>|null $cached
+     * @param array<string, mixed>|null $card the cached card in the reader's language, if there is one
      * @return array<string, mixed>
      */
-    public static function inProgress(?array $cached): array
+    public static function inProgress(?array $card, string $locale = 'en'): array
     {
-        $card = $cached ?? [
-            'state' => 'error',
-            'title' => 'Could not read Enom balance',
-        ];
+        $card ??= BalanceCard::present(['ok' => false, 'amount' => null, 'available' => null, 'error' => '', 'at' => ''], $locale, null);
         $card['refresh_in_progress'] = true;
-        $card['refresh_message'] = 'Refresh in progress';
+        $card['refresh_message'] = ($card['locale'] ?? 'en') === 'ar' ? 'جارٍ التحديث' : 'Refresh in progress';
 
         return $card;
     }
