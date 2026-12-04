@@ -6,7 +6,7 @@ FOSSBilling module for the Enom registrar already configured in FOSSBilling. It 
 
 The card is rendered in the `admin.theme.content.before` slot, which is the top of every admin page, including the dashboard shown after login. FOSSBilling 0.8.9 does not have a separate admin-dashboard widget slot.
 
-The module does not ask for an API token. It loads the existing Enom `TldRegistrar` through Servicedomain and calls `testApi()`, which sends `GetBalance` only. The parsed card is cached for 15 minutes. Refresh is limited to one call per staff member per minute. A low-balance threshold sends one email per calendar day to the company address, not the cron account. The admin cron checks that balance at most once an hour through the same cache. Opening the dashboard can send the same daily email. A mail failure does not break the page.
+The module does not ask for an API token. It loads the existing Enom `TldRegistrar` through Servicedomain and calls `testApi()`, which sends `GetBalance` only. The reading is cached for 15 minutes as numbers, with no language. Each staff member gets the card in their own FOSSBilling language, Arabic right to left. Every card has the same fields, so the widget renders with Twig `strict_variables` on. Refresh is limited to one call per staff member per minute. Enom sends amounts as text, often with thousands separators (`1,500.00`). The amount and the threshold are compared as numbers before anything is formatted. The threshold must be a finite number above zero; empty or `0` means no threshold. A low-balance threshold sends one email per calendar day to the company address, not the cron account. The email is in English and Arabic, whoever triggered the read. The admin cron checks that balance at most once an hour through the same cache. Opening the dashboard can send the same daily email. A mail failure does not break the page.
 
 The card, the refresh limit, the hourly cron gate and the daily alert marker are kept in the FOSSBilling cache (`$di['cache']`, a Symfony PSR-6 pool in 0.8.9). The day marker is stored before the email is sent. If the cache cannot store it, no email is sent. Clearing the FOSSBilling cache resets all four, so the next page load or cron run reads Enom again and can send that day's alert once more. 1.0.0 called `get($key)` and `set()`, which the 0.8.9 pool does not have, so nothing was cached; 1.0.1 fixes that.
 
@@ -62,6 +62,10 @@ The audit and run tables (`mod_enombalance_price_audit`, `mod_enombalance_price_
 This repository stays private until Simon says to publish.
 
 `php bin/package.php` writes `dist/enombalance-<version>.tar` for cPanel. The archive has no wrapping folder. Extract it so `manifest.json` lands at `modules/Enombalance/manifest.json`. It omits `preview/` and `tests/`, and the file contents are LF. Activate it with the admin API `extension/activate` using `type` `mod` and `id` `enombalance`. Building the archive does not install it.
+
+## Tests
+
+`composer install` installs the test libraries from `composer.lock`, resolved for PHP 8.2 so one lock serves PHP 8.2, 8.3 and 8.4. Twig is pinned to 3.30.0, the version FOSSBilling 0.8.9 ships. CI never runs `composer update`. The manual `dependency-update-preview` job shows what an update would change, and a lockfile change goes in its own pull request.
 
 ## Limitations
 

@@ -8,27 +8,32 @@ use PHPUnit\Framework\TestCase;
 
 final class BalanceCardTest extends TestCase
 {
+    private static function card(array $result, string $locale = 'en', ?float $threshold = null): array
+    {
+        return BalanceCard::present(BalanceCard::reading($result, new \DateTimeImmutable('2026-11-08 09:15:00')), $locale, $threshold);
+    }
+
     public function testOkCardUsesTheBalanceAndDoesNotRepeatTheCall(): void
     {
-        $now = new \DateTimeImmutable('2026-11-08 09:15:00');
-        $card = BalanceCard::fromResult([
+        $card = self::card([
             'ok' => true,
             'command' => 'GetBalance',
             'balance' => '42.5',
-        ], 'en', $now);
+        ]);
 
         self::assertSame('ok', $card['state']);
         self::assertSame('Enom balance: $42.50 (updated 09:15)', $card['title']);
         self::assertNull($card['available_label']);
+        self::assertNull($card['detail']);
     }
 
     public function testAvailableBalanceGetsItsOwnLineInArabic(): void
     {
-        $card = BalanceCard::fromResult([
+        $card = self::card([
             'ok' => true,
             'balance' => '10',
             'available_balance' => '8.25',
-        ], 'ar', new \DateTimeImmutable('2026-11-08 09:15:00'));
+        ], 'ar');
 
         self::assertSame('ar', $card['locale']);
         self::assertSame('rtl', $card['dir']);
@@ -38,15 +43,16 @@ final class BalanceCardTest extends TestCase
 
     public function testMissingResultIsAnErrorWithoutAToken(): void
     {
-        $card = BalanceCard::fromResult([
+        $card = self::card([
             'ok' => false,
             'error' => 'uid=secret&pw=secret response had no ErrCount',
-        ], 'en', new \DateTimeImmutable('2026-11-08 09:15:00'));
+        ]);
 
         self::assertSame('error', $card['state']);
         self::assertSame('Could not read Enom balance', $card['title']);
         self::assertStringNotContainsString('secret', $card['detail']);
         self::assertStringContainsString('[redacted]', $card['detail']);
+        self::assertNull($card['available_label']);
     }
 
     public function testMissingBalanceIsAnErrorAndDoesNotAlert(): void
@@ -59,14 +65,14 @@ final class BalanceCardTest extends TestCase
             ['ok' => true, 'balance' => 'n/a'],
         ];
         foreach ($cases as $result) {
-            $card = BalanceCard::fromResult($result, 'en', $now);
+            $reading = BalanceCard::reading($result, $now);
+            $card = BalanceCard::present($reading, 'en', 10.0);
             self::assertSame('error', $card['state']);
             self::assertSame('Could not read Enom balance', $card['title']);
-            self::assertFalse(BalanceCard::shouldAlert(10.0, $card, null, $now));
-            self::assertSame('error', BalanceCard::applyThreshold($card, 10.0)['state']);
+            self::assertFalse(BalanceCard::shouldAlert(10.0, $reading, null, $now));
         }
 
-        $zero = BalanceCard::fromResult(['ok' => true, 'balance' => '0'], 'en', $now);
+        $zero = self::card(['ok' => true, 'balance' => '0']);
         self::assertSame('ok', $zero['state']);
         self::assertSame('Enom balance: $0.00 (updated 09:15)', $zero['title']);
     }
@@ -74,15 +80,22 @@ final class BalanceCardTest extends TestCase
     public function testThresholdMarksLowAndAlertsOncePerDay(): void
     {
         $now = new \DateTimeImmutable('2026-11-08 09:15:00');
-        $card = BalanceCard::applyThreshold(
-            BalanceCard::fromResult(['ok' => true, 'balance' => '3'], 'en', $now),
-            10.0,
-        );
+        $reading = BalanceCard::reading(['ok' => true, 'balance' => '3'], $now);
 
-        self::assertSame('low', $card['state']);
-        self::assertTrue(BalanceCard::shouldAlert(10.0, $card, null, $now));
-        self::assertFalse(BalanceCard::shouldAlert(10.0, $card, '2026-11-08', $now));
-        self::assertFalse(BalanceCard::shouldAlert(null, $card, null, $now));
+        self::assertSame('low', BalanceCard::present($reading, 'en', 10.0)['state']);
+        self::assertTrue(BalanceCard::shouldAlert(10.0, $reading, null, $now));
+        self::assertFalse(BalanceCard::shouldAlert(10.0, $reading, '2026-11-08', $now));
+        self::assertFalse(BalanceCard::shouldAlert(null, $reading, null, $now));
+    }
+
+    public function testTheCachedReadingHoldsNoLanguage(): void
+    {
+        $reading = BalanceCard::reading(['ok' => true, 'balance' => '1,500.00', 'available_balance' => '1,200.00', 'reseller' => 'x'], new \DateTimeImmutable('2026-11-08 09:15:00'));
+
+        self::assertSame(['ok', 'amount', 'available', 'error', 'at'], array_keys($reading));
+        self::assertSame(1500.0, $reading['amount']);
+        self::assertSame(1200.0, $reading['available']);
+        self::assertStringNotContainsString('Enom balance', json_encode($reading, JSON_UNESCAPED_UNICODE));
     }
 
     public function testCacheMissLoadsOnceAndTheNextReadHits(): void

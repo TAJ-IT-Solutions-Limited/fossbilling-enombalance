@@ -9,6 +9,17 @@ namespace FOSSBilling {
         }
     }
 
+    if (!class_exists(i18n::class)) {
+        /** FOSSBilling 0.8.9 reads the locale cookie of the request; the test request carries it as ->locale. */
+        class i18n
+        {
+            public static function getActiveLocale(object $request, bool $autoDetect = true, ?object $cookies = null): string
+            {
+                return (string) ($request->locale ?? 'en_US');
+            }
+        }
+    }
+
     if (!interface_exists(InjectionAwareInterface::class)) {
         interface InjectionAwareInterface
         {
@@ -196,6 +207,55 @@ namespace Box\Mod\Enombalance {
             return [$service, $adapter, $mail, $log];
         }
 
+        public function testEachReaderGetsTheCardInTheirOwnLanguageFromOneSharedRead(): void
+        {
+            $clock = new TestClock(new \DateTimeImmutable('2026-12-03 08:00:00'));
+            [$service, $adapter] = self::service(new ArrayAdapter(0, true, 0, 0, $clock), $clock);
+            $di = $service->getDi();
+
+            $di['request'] = (object) ['locale' => 'ar_SA'];
+            $arabic = $service->card();
+            $di['request'] = (object) ['locale' => 'en_US'];
+            $english = $service->card();
+            $di['request'] = (object) ['locale' => 'ar_SA'];
+            $again = $service->card();
+
+            self::assertSame(1, $adapter->reads);
+            self::assertSame(['ar', 'rtl'], [$arabic['locale'], $arabic['dir']]);
+            self::assertStringContainsString('رصيد Enom', $arabic['title']);
+            self::assertSame(['en', 'ltr'], [$english['locale'], $english['dir']]);
+            self::assertStringStartsWith('Enom balance: $50.00', $english['title']);
+            self::assertSame($arabic, $again);
+        }
+
+        public function testTheAlertEmailDoesNotFollowTheReaderLanguage(): void
+        {
+            $mail = new class {
+                /** @var list<array{0: string, 1: string}> */
+                public array $sent = [];
+
+                public function sendMail(string $to, string $from, string $subject, string $body): void
+                {
+                    $this->sent[] = [$subject, $body];
+                }
+            };
+            $texts = [];
+            foreach (['ar_SA', 'en_US'] as $locale) {
+                [$service] = self::service(new ArrayAdapter(), null, '70');
+                $di = $service->getDi();
+                $di['request'] = (object) ['locale' => $locale];
+                $services = $di['mod_service'];
+                $di['mod_service'] = static fn (string $name): object => $name === 'email' ? $mail : $services($name);
+                $service->card();
+                $texts[] = end($mail->sent);
+            }
+
+            self::assertCount(2, $mail->sent);
+            self::assertSame($texts[0], $texts[1]);
+            self::assertStringContainsString('Low Enom balance', $texts[0][0]);
+            self::assertStringContainsString('رصيد Enom منخفض', $texts[0][0]);
+        }
+
         public function testTwelveCronRunsInAnHourBelowTheThresholdSendOneEmailAndReadOnce(): void
         {
             $clock = new TestClock(new \DateTimeImmutable('2026-12-03 08:00:00'));
@@ -232,7 +292,7 @@ namespace Box\Mod\Enombalance {
             [$service, $adapter, $mail] = self::service($pool);
 
             for ($run = 0; $run < 12; ++$run) {
-                $pool->deleteItem('enombalance.card');
+                $pool->deleteItem(Service::READING_KEY);
                 $service->checkBalanceFromCron();
             }
             [$second, $secondAdapter, $secondMail] = self::service(new FilesystemAdapter('sf_cache', 86400, $this->dir));
@@ -270,7 +330,7 @@ namespace Box\Mod\Enombalance {
             $first = $service->card(true, 4);
             $second = $service->card(true, 4);
             self::assertSame(1, $adapter->reads);
-            self::assertArrayNotHasKey('refresh_in_progress', $first);
+            self::assertFalse($first['refresh_in_progress']);
             self::assertTrue($second['refresh_in_progress']);
             self::assertSame('low', $second['state']);
 
