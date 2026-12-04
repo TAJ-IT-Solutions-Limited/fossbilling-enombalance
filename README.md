@@ -6,11 +6,21 @@ FOSSBilling module for the Enom registrar already configured in FOSSBilling. It 
 
 The card is rendered in the `admin.theme.content.before` slot, which is the top of every admin page, including the dashboard shown after login. FOSSBilling 0.8.9 does not have a separate admin-dashboard widget slot.
 
-The module does not ask for an API token. It loads the existing Enom `TldRegistrar` through Servicedomain and calls `testApi()`, which sends `GetBalance` only. The reading is cached for 15 minutes as numbers, with no language. Each staff member gets the card in their own FOSSBilling language, Arabic right to left. Every card has the same fields, so the widget renders with Twig `strict_variables` on. Refresh is limited to one call per staff member per minute. Enom sends amounts as text, often with thousands separators (`1,500.00`). The amount and the threshold are compared as numbers before anything is formatted. The threshold must be a finite number above zero; empty or `0` means no threshold. A low-balance threshold sends one email per calendar day to the company address, not the cron account. The email is in English and Arabic, whoever triggered the read. The admin cron checks that balance at most once an hour through the same cache. Opening the dashboard can send the same daily email. A mail failure does not break the page.
+The module does not ask for an API token. It loads the existing Enom `TldRegistrar` through Servicedomain and calls `testApi()`, which sends `GetBalance` only. The reading is cached for 15 minutes as numbers, with no language. Each staff member gets the card in their own FOSSBilling language, Arabic right to left. Every card has the same fields, so the widget renders with Twig `strict_variables` on. Refresh is limited to one call per staff member per minute. Enom sends amounts as text, often with thousands separators (`1,500.00`). The amount and the threshold are compared as numbers before anything is formatted. The threshold must be a finite number above zero; empty or `0` means no threshold. A low-balance threshold sends one email per calendar day to the company address, not the cron account. The email is in English and Arabic, whoever triggered the read. The admin cron checks that balance at most once an hour through the same cache. A dashboard load that reads Enom can also send that day's email; there is still one per day. A mail failure does not break the page.
 
-The card, the refresh limit, the hourly cron gate and the daily alert marker are kept in the FOSSBilling cache (`$di['cache']`, a Symfony PSR-6 pool in 0.8.9). The day marker is stored before the email is sent. If the cache cannot store it, no email is sent. Clearing the FOSSBilling cache resets all four, so the next page load or cron run reads Enom again and can send that day's alert once more. 1.0.0 called `get($key)` and `set()`, which the 0.8.9 pool does not have, so nothing was cached; 1.0.1 fixes that.
+The reading, the per-staff refresh limit and the hourly cron gate are kept in the FOSSBilling cache (`$di['cache']`, a Symfony PSR-6 pool in 0.8.9). These three are rate limits only. The PSR-6 pool has no atomic add, so two PHP workers can both pass a cache check. Exclusion is therefore in the database:
 
-Showing the card needs the `manage` permission of this module, like refresh and settings. The `card` endpoint checks it, and the service asks the FOSSBilling Staff service with `checkPermissionsAndThrowException('enombalance', 'manage')`. If that check is not available, no card is shown. 1.0.0 called a Staff method that does not exist in 0.8.9, so the card skipped the check; 1.0.1 fixes that.
+- Only one worker reads Enom at a time, under the MySQL lock `GET_LOCK('enombalance.read', 0)`. The cron, the card and Refresh share it. A worker that finds the lock held does not wait and does not read Enom. It shows the cached card, marked "Refresh in progress". After taking the lock, a worker reads the cache again and uses a reading another worker has just finished. MySQL releases the lock when a worker's connection ends, so a crashed worker does not block the next one. If the lock cannot be taken, Enom is not read.
+- The daily alert has one row per day in `mod_enombalance_alert`, keyed on the day. The row is inserted before the email is sent, and only the worker whose insert succeeded sends. The row then records `sent` or `failed`. A failed send is tried again with a later reading, up to 3 attempts that day. A `pending` row, whose send may have gone out, is never retried. If the row cannot be written, no email is sent.
+
+Clearing the FOSSBilling cache makes the next page load or cron run read Enom again. It does not resend that day's alert. The alert table is created on install, and by `update()` when 1.1.1 is installed over 1.1.0. Uninstall leaves it in place, like the price tables.
+
+The module declares two permissions for the FOSSBilling staff group editor:
+
+- `manage`, "View Enom balance and prices", covers the card, Refresh, and the price Preview, Apply and audit. The card endpoint and the service both check it. The service asks the Staff service with `checkPermissionsAndThrowException('enombalance', 'manage')`, and shows no card when that check is not available.
+- `manage_settings`, whose name and description FOSSBilling fills in, is needed as well as `manage` to save the low-balance threshold or the price sync settings.
+
+Both need module access. Neither is granted by default: a group gets them only when an administrator ticks them. `src/locale/ar_SA.po` has the Arabic names, for the site's `ar_SA` catalogue.
 
 Copy is English and Arabic. A failure says "Could not read Enom balance" and redacts credential-like text.
 
@@ -66,6 +76,8 @@ This repository stays private until Simon says to publish.
 ## Tests
 
 `composer install` installs the test libraries from `composer.lock`, resolved for PHP 8.2 so one lock serves PHP 8.2, 8.3 and 8.4. Twig is pinned to 3.30.0, the version FOSSBilling 0.8.9 ships. CI never runs `composer update`. The manual `dependency-update-preview` job shows what an update would change, and a lockfile change goes in its own pull request.
+
+`tests/mysql-guard.php` runs the read lock, the daily alert record, two processes claiming the same day at once, and the update from 1.1.0 on a real MySQL server. CI runs it on MySQL 8.4. Locally it needs `ENOMBALANCE_TEST_MYSQL_DSN` for an empty test database and `ENOMBALANCE_TEST_MYSQL_USER`; without them it prints `skipped`. The PHPUnit tests use an in-memory stand-in for the same server.
 
 ## Limitations
 

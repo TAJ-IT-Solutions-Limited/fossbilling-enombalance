@@ -406,8 +406,8 @@ final class PricingStaff
     public function checkPermissionsAndThrowException(string $module, ?string $key = null, mixed $constraint = null, mixed $member = null): void
     {
         ++$this->checks;
-        if (!$this->allow || $module !== 'enombalance' || $key !== 'manage') {
-            throw new \FOSSBilling\InformationException('You need the "enombalance.manage" permission to perform this action', null, 403);
+        if (!$this->allow || $module !== 'enombalance' || !in_array($key, ['manage', 'manage_settings'], true)) {
+            throw new \FOSSBilling\InformationException('You need the "enombalance.' . $key . '" permission to perform this action', null, 403);
         }
     }
 }
