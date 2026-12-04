@@ -50,6 +50,8 @@ require dirname(__DIR__) . '/src/Service.php';
 require dirname(__DIR__) . '/src/EnomBalanceSource.php';
 require dirname(__DIR__) . '/src/BalanceCache.php';
 require dirname(__DIR__) . '/src/BalanceCard.php';
+require dirname(__DIR__) . '/src/BalanceGuard.php';
+require __DIR__ . '/FakeMysql.php';
 
 use Box\Mod\Enombalance\Service;
 
@@ -166,16 +168,9 @@ function cronService(string $threshold, array $result): array
         {
         }
     };
-    $di['db'] = new class {
-        public function findOne(string $model, string $where, array $params): object
-        {
-            if ($model === 'Admin') {
-                return (object) ['email' => 'cron@example.com'];
-            }
-
-            return (object) ['id' => 1];
-        }
-    };
+    $mysql = new \Box\Mod\Enombalance\Tests\FakeMysqlServer();
+    $mysql->alerts = [];
+    $di['db'] = $mysql->connect();
     $di['mod_config'] = static fn (): array => ['low_balance_threshold' => $threshold];
     $di['mod_service'] = static function (string $name) use ($mail, $adapter): object {
         return match ($name) {

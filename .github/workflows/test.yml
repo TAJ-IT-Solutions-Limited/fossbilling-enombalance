@@ -37,6 +37,35 @@ jobs:
           composer show --locked --direct
       - run: vendor/bin/phpunit
 
+  mysql:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: enombalance_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql
+          coverage: none
+      - name: Read lock, daily alert record, two-process claim and the update from 1.1.0 on MySQL 8.4
+        env:
+          ENOMBALANCE_TEST_MYSQL_DSN: mysql:host=127.0.0.1;port=3306;dbname=enombalance_test
+          ENOMBALANCE_TEST_MYSQL_USER: root
+        run: php tests/mysql-guard.php | tee mysql.log && ! grep -q '^skipped' mysql.log
+
   gitleaks:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest

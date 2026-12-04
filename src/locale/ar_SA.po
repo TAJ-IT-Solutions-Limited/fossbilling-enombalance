@@ -1,0 +1,18 @@
+# Arabic strings for the Enom Tools module. FOSSBilling 0.8.9 translates through the
+# site catalogue: add these entries to locale/ar_SA/LC_MESSAGES/messages.po and compile it.
+msgid ""
+msgstr ""
+"Language: ar_SA\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5);\n"
+
+msgid "View Enom balance and prices"
+msgstr "عرض رصيد Enom والأسعار"
+
+msgid "Allows the staff member to see the Enom balance card, refresh it, and preview, apply and audit Enom TLD prices."
+msgstr "يسمح للموظف برؤية بطاقة رصيد Enom وتحديثها، ومعاينة أسعار نطاقات Enom وتطبيقها ومراجعة سجلها."
+
+msgid "Enom Tools"
+msgstr "أدوات Enom"

@@ -80,7 +80,7 @@ function package_assert(string $tarPath, array $files): void
         fwrite(STDERR, "package is missing or is 5 MiB or larger\n");
         exit(1);
     }
-    foreach (['manifest.json', 'Service.php', 'EnomBalanceSource.php', 'PriceRules.php', 'PriceSource.php', 'PriceDiff.php', 'PriceStore.php', 'ChangedSincePreview.php', 'PriceCatalog.php', 'Api/Admin.php', 'Api/Guest.php', 'Controller/Admin.php', 'templates/admin/mod_enombalance_pricing.html.twig'] as $name) {
+    foreach (['manifest.json', 'Service.php', 'BalanceGuard.php', 'locale/ar_SA.po', 'EnomBalanceSource.php', 'PriceRules.php', 'PriceSource.php', 'PriceDiff.php', 'PriceStore.php', 'ChangedSincePreview.php', 'PriceCatalog.php', 'Api/Admin.php', 'Api/Guest.php', 'Controller/Admin.php', 'templates/admin/mod_enombalance_pricing.html.twig'] as $name) {
         if (!isset($files[$name])) {
             fwrite(STDERR, "package is missing $name\n");
             exit(1);

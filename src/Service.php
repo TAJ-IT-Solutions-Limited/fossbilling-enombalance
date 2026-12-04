@@ -19,6 +19,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
 {
     /** The cached GetBalance reading. It holds no language, so each reader gets the card in their own. */
     public const READING_KEY = 'enombalance.reading';
+    public const CRON_COOLDOWN = 'enombalance.cron';
 
     protected ?\Pimple\Container $di = null;
 
@@ -49,7 +50,11 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     public function getModulePermissions(): array
     {
         return [
-            'manage' => [],
+            'manage' => [
+                'type' => 'bool',
+                'display_name' => __trans('View Enom balance and prices'),
+                'description' => __trans('Allows the staff member to see the Enom balance card, refresh it, and preview, apply and audit Enom TLD prices.'),
+            ],
             'manage_settings' => [],
         ];
     }
@@ -57,8 +62,20 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     public function install(): bool
     {
         $this->store()->ensureSchema();
+        $this->guard()->ensureSchema();
 
         return true;
+    }
+
+    /**
+     * Called by FOSSBilling\Module::update(). In 0.8.9 the admin extension update throws before it
+     * gets there, so BalanceGuard::claimAlert() also creates the alert table on first use.
+     *
+     * @param array<string, mixed> $manifest
+     */
+    public function update(array $manifest = []): bool
+    {
+        return $this->install();
     }
 
     public function uninstall(): bool
@@ -89,11 +106,12 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             return;
         }
         $store = new BalanceCache($this->di['cache']);
-        if ($store->locked('enombalance.cron') || !$store->lock('enombalance.cron', 3600)) {
+        if ($store->locked(self::CRON_COOLDOWN)) {
             return;
         }
-        $now = ($this->clock)();
-        $store->remember(self::READING_KEY, BalanceCard::CACHE_SECONDS, fn (): array => $this->freshReading($now, $store));
+        if ($this->sharedReading($store, ($this->clock)(), false) !== null) {
+            $store->lock(self::CRON_COOLDOWN, 3600);
+        }
     }
 
     /**
@@ -119,22 +137,53 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         $store = new BalanceCache($this->di['cache']);
         $locale = $this->locale();
         $threshold = $this->threshold();
-        if (!$refresh) {
-            [$reading] = $store->remember(self::READING_KEY, BalanceCard::CACHE_SECONDS, fn (): array => $this->freshReading($now, $store));
-
-            return BalanceCard::present($reading, $locale, $threshold);
-        }
-        $lock = RefreshLock::key($staffId);
-        if ($store->locked($lock) || !$store->lock($lock, 60)) {
+        $inProgress = function () use ($store, $locale, $threshold): array {
             $cached = $store->get(self::READING_KEY);
 
             return RefreshLock::inProgress(is_array($cached) ? BalanceCard::present($cached, $locale, $threshold) : null, $locale);
+        };
+        if ($refresh) {
+            $cooldown = RefreshLock::key($staffId);
+            if ($store->locked($cooldown) || !$store->lock($cooldown, 60)) {
+                return $inProgress();
+            }
         }
+        $reading = $this->sharedReading($store, $now, $refresh);
 
-        $reading = $this->freshReading($now, $store);
-        $store->put(self::READING_KEY, $reading, BalanceCard::CACHE_SECONDS);
+        return $reading === null ? $inProgress() : BalanceCard::present($reading, $locale, $threshold);
+    }
 
-        return BalanceCard::present($reading, $locale, $threshold);
+    /**
+     * The cached reading, or a new one read by at most one worker at a time. After the lock is
+     * taken the cache is read again, so a worker that waited behind another does not read Enom too.
+     * A forced read accepts only a reading that finished at or after $now.
+     *
+     * @return array<string, mixed>|null null when another worker is reading or the lock cannot be taken
+     */
+    private function sharedReading(BalanceCache $store, \DateTimeImmutable $now, bool $force): ?array
+    {
+        $usable = static fn (mixed $cached): bool => is_array($cached)
+            && (!$force || strtotime((string) ($cached['at'] ?? '')) >= $now->getTimestamp());
+        $cached = $store->get(self::READING_KEY);
+        if (!$force && $usable($cached)) {
+            return $cached;
+        }
+        $guard = $this->guard();
+        if (!$guard->acquire()) {
+            return null;
+        }
+        try {
+            $cached = $store->get(self::READING_KEY);
+            if ($usable($cached)) {
+                return $cached;
+            }
+            $reading = $this->freshReading($guard);
+            $store->put(self::READING_KEY, $reading, BalanceCard::CACHE_SECONDS);
+
+            return $reading;
+        } finally {
+            $guard->release();
+        }
     }
 
     /**
@@ -620,22 +669,31 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     /**
      * @return array{ok: bool, amount: ?float, available: ?float, error: string, at: string}
      */
-    private function freshReading(\DateTimeImmutable $now, BalanceCache $store): array
+    private function freshReading(BalanceGuard $guard): array
     {
-        $reading = BalanceCard::reading($this->readBalance(), $now);
+        $result = $this->readBalance();
+        $now = ($this->clock)();
+        $reading = BalanceCard::reading($result, $now);
         $threshold = $this->threshold();
-        $alertKey = 'enombalance.alert.' . $now->format('Y-m-d');
-        if ($threshold !== null && BalanceCard::shouldAlert($threshold, $reading, $store->locked($alertKey) ? $now->format('Y-m-d') : null, $now)) {
-            // The day marker is stored before the email. If it cannot be stored, no email is sent,
-            // so a broken cache cannot send the alert on every run.
-            if ($store->lock($alertKey, 172800)) {
-                $this->notifyLowBalance($reading, $threshold);
-            } elseif (isset($this->di['logger'])) {
+        if ($threshold !== null && BalanceCard::shouldAlert($threshold, $reading, null, $now)) {
+            // The day record is claimed before the email. If it cannot be written, no email is sent,
+            // so a broken database cannot send the alert on every run.
+            $day = $now->format('Y-m-d');
+            $claim = $guard->claimAlert($day, $now->format('Y-m-d H:i:s'));
+            if ($claim === true) {
+                $sent = $this->notifyLowBalance($reading, $threshold);
+                $guard->finishAlert($day, $sent, ($this->clock)()->format('Y-m-d H:i:s'));
+            } elseif ($claim === null && isset($this->di['logger'])) {
                 $this->di['logger']->warning('Enom balance alert was not sent');
             }
         }
 
         return $reading;
+    }
+
+    private function guard(): BalanceGuard
+    {
+        return new BalanceGuard($this->di['db']);
     }
 
     /**
@@ -680,7 +738,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     /**
      * @param array<string, mixed> $reading
      */
-    private function notifyLowBalance(array $reading, float $threshold): void
+    private function notifyLowBalance(array $reading, float $threshold): bool
     {
         try {
             $system = $this->di['mod_service']('system');
@@ -690,17 +748,19 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             $cron = $this->di['db']->findOne('Admin', 'system_name = ?', ['cron']);
             $cronEmail = is_object($cron) ? (string) ($cron->email ?? '') : '';
             $to = self::alertRecipient($company, $cronEmail);
-            if ($to === null) {
-                $this->di['logger']->warning('Enom balance alert was not sent');
-
-                return;
+            if ($to !== null) {
+                $text = BalanceCard::alertText($reading, $threshold);
+                // FOSSBilling 0.8.9 sendMail() queues the email and returns false when it could not.
+                if ($this->di['mod_service']('email')->sendMail($to, $to, $text['subject'], $text['body']) !== false) {
+                    return true;
+                }
             }
-            $text = BalanceCard::alertText($reading, $threshold);
-            $this->di['mod_service']('email')->sendMail($to, $to, $text['subject'], $text['body']);
         } catch (\Throwable $e) {
-            if (isset($this->di['logger'])) {
-                $this->di['logger']->warning('Enom balance alert was not sent');
-            }
         }
+        if (isset($this->di['logger'])) {
+            $this->di['logger']->warning('Enom balance alert was not sent');
+        }
+
+        return false;
     }
 }

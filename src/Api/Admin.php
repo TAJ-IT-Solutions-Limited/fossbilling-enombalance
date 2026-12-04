@@ -51,6 +51,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     public function update_settings($data): bool
     {
         $this->checkPermissions('enombalance', 'manage');
+        $this->checkPermissions('enombalance', 'manage_settings');
         $threshold = trim((string) ($data['low_balance_threshold'] ?? ''));
         if ($threshold !== '' && $threshold !== '0' && \Box\Mod\Enombalance\BalanceCard::threshold($threshold) === null) {
             throw new \FOSSBilling\InformationException('Threshold must be a number above zero, such as 500 or 1,500.00');
@@ -76,6 +77,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     public function pricing_update_settings($data): bool
     {
         $this->checkPermissions('enombalance', 'manage');
+        $this->checkPermissions('enombalance', 'manage_settings');
         $this->requireCsrf();
         $extra = \Box\Mod\Enombalance\PriceRules::parseExtra((string) ($data['blocklist_extra'] ?? ''));
         $this->saveConfig([
