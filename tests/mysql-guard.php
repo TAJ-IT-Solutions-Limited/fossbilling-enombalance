@@ -125,11 +125,14 @@ namespace {
         $a->exec('DROP TABLE IF EXISTS `' . $table . '`');
     }
 
-    // 1.1.0 as installed: the price tables exist, the alert table does not.
+    // 1.1.0 as installed: the price tables exist, the alert table does not. FOSSBilling 0.8.9 never
+    // calls Module::update() (the admin extension update throws), so the files arrive without it.
     (new Box\Mod\Enombalance\PriceStore($a))->ensureSchema();
     $guardA = new BalanceGuard($a);
     $guardB = new BalanceGuard($b);
-    check($guardA->claimAlert('2026-12-01', '2026-12-01 08:00:00') === null, 'before the update a claim fails closed');
+    check($guardA->claimAlert('2026-12-01', '2026-12-01 08:00:00') === true, 'after the 1.1.1 files replace 1.1.0, the first claim creates the alert table and wins');
+    check($guardB->claimAlert('2026-12-01', '2026-12-01 08:00:01') === false, 'a second claim of that day loses');
+    $a->exec('DROP TABLE `' . BalanceGuard::ALERT_TABLE . '`');
     $di = new Pimple\Container();
     $di['db'] = $a;
     $service = new Service();
@@ -170,21 +173,27 @@ namespace {
     check($guardA->claimAlert('2026-12-05', '2026-12-05 08:00:00') === true, 'a claim that never finishes stays pending');
     check($guardB->claimAlert('2026-12-05', '2026-12-05 09:00:00') === false, 'a pending day is never claimed again');
 
-    // Two processes released together claim the same day.
-    $a->getCell('SELECT GET_LOCK(:name, 0)', [':name' => 'enombalance.test.barrier']);
-    $workers = [];
-    foreach ([1, 2] as $n) {
-        $workers[$n] = proc_open([PHP_BINARY, __FILE__, 'claim', '2026-12-04'], [1 => ['pipe', 'w']], $pipes[$n]);
+    // Two processes released together claim the same day, with the table in place and then without it.
+    foreach (['' => '2026-12-04', ' with no alert table yet' => '2026-12-06'] as $label => $day) {
+        if ($label !== '') {
+            $a->exec('DROP TABLE `' . BalanceGuard::ALERT_TABLE . '`');
+        }
+        $a->getCell('SELECT GET_LOCK(:name, 0)', [':name' => 'enombalance.test.barrier']);
+        $workers = [];
+        $pipes = [];
+        foreach ([1, 2] as $n) {
+            $workers[$n] = proc_open([PHP_BINARY, __FILE__, 'claim', $day], [1 => ['pipe', 'w']], $pipes[$n]);
+        }
+        usleep(500000);
+        $a->getCell('SELECT RELEASE_LOCK(:name)', [':name' => 'enombalance.test.barrier']);
+        $results = [];
+        foreach ($workers as $n => $process) {
+            $results[] = trim((string) stream_get_contents($pipes[$n][1]));
+            proc_close($process);
+        }
+        sort($results);
+        check($results === ['false', 'true'], 'two processes claiming the same day at once' . $label . ': exactly one wins (' . implode(', ', $results) . ')');
     }
-    usleep(500000);
-    $a->getCell('SELECT RELEASE_LOCK(:name)', [':name' => 'enombalance.test.barrier']);
-    $results = [];
-    foreach ($workers as $n => $process) {
-        $results[] = trim((string) stream_get_contents($pipes[$n][1]));
-        proc_close($process);
-    }
-    sort($results);
-    check($results === ['false', 'true'], 'two processes claiming the same day at once: exactly one wins (' . implode(', ', $results) . ')');
 
     foreach ($tables as $table) {
         $a->exec('DROP TABLE IF EXISTS `' . $table . '`');

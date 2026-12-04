@@ -68,7 +68,8 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     }
 
     /**
-     * FOSSBilling 0.8.9 calls this when a newer version of the module is installed over an older one.
+     * Called by FOSSBilling\Module::update(). In 0.8.9 the admin extension update throws before it
+     * gets there, so BalanceGuard::claimAlert() also creates the alert table on first use.
      *
      * @param array<string, mixed> $manifest
      */

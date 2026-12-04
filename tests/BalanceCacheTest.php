@@ -394,6 +394,7 @@ namespace Box\Mod\Enombalance {
         public function testNoEmailIsSentWhenTheDayRecordCannotBeWritten(): void
         {
             $mysql = new FakeMysqlServer();
+            $mysql->alertDenied = true;
             [$service, $adapter, $mail, $log] = self::service(new ArrayAdapter(), null, '70', null, $mysql);
 
             $card = $service->card();
@@ -402,6 +403,26 @@ namespace Box\Mod\Enombalance {
             self::assertSame(1, $adapter->reads);
             self::assertSame(0, $mail->attempts);
             self::assertContains('Enom balance alert was not sent', $log->lines);
+        }
+
+        /**
+         * FOSSBilling 0.8.9 never calls Module::update(), so 1.1.1 copied over 1.1.0 has no alert table.
+         */
+        public function testTheFirstAlertAfterAnUpgradeCreatesTheDayRecordAndSendsOnce(): void
+        {
+            $clock = new TestClock(new \DateTimeImmutable('2026-12-03 08:00:00'));
+            $mysql = new FakeMysqlServer();
+            [$service, $adapter, $mail, $log] = self::service(new ArrayAdapter(), $clock, '70', null, $mysql);
+            self::assertNull($mysql->alerts);
+
+            $service->card();
+            $clock->advance('+2 minutes');
+            $service->card(true, 4);
+
+            self::assertSame(2, $adapter->reads);
+            self::assertSame(['accounts@example.com'], $mail->sent);
+            self::assertSame('sent', $mysql->alerts['2026-12-03']['status'] ?? null);
+            self::assertNotContains('Enom balance alert was not sent', $log->lines);
         }
 
         public function testNothingReadsEnomWhenTheDatabaseLockCannotBeTaken(): void

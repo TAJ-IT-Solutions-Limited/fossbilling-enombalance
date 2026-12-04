@@ -62,26 +62,41 @@ final class BalanceGuard
      * Claims the day's alert for this worker: a new day, or a failed send with attempts left.
      * A pending row is never reclaimed, because its send may have gone out.
      *
+     * FOSSBilling 0.8.9 never calls Module::update(), so 1.1.1 copied over 1.1.0 has no alert
+     * table. A failed claim creates it once and claims again. The callers, the admin card and
+     * the admin cron, run outside a database transaction, so the CREATE commits nothing else.
+     *
      * @return bool|null true when claimed, false when the day is already handled, null when the record cannot be written
      */
     public function claimAlert(string $day, string $now): ?bool
     {
         try {
-            $inserted = $this->db->exec(
-                'INSERT IGNORE INTO `' . self::ALERT_TABLE . "` (day, status, attempts, updated_at) VALUES (:day, 'pending', 1, :now)",
-                [':day' => $day, ':now' => $now]
-            );
-            if ((int) $inserted === 1) {
-                return true;
-            }
+            return $this->claim($day, $now);
+        } catch (\Throwable $e) {
+        }
+        try {
+            $this->ensureSchema();
 
-            return (int) $this->db->exec(
-                'UPDATE `' . self::ALERT_TABLE . "` SET status = 'pending', attempts = attempts + 1, updated_at = :now WHERE day = :day AND status = 'failed' AND attempts < " . self::MAX_ATTEMPTS,
-                [':day' => $day, ':now' => $now]
-            ) === 1;
+            return $this->claim($day, $now);
         } catch (\Throwable $e) {
             return null;
         }
+    }
+
+    private function claim(string $day, string $now): bool
+    {
+        $inserted = $this->db->exec(
+            'INSERT IGNORE INTO `' . self::ALERT_TABLE . "` (day, status, attempts, updated_at) VALUES (:day, 'pending', 1, :now)",
+            [':day' => $day, ':now' => $now]
+        );
+        if ((int) $inserted === 1) {
+            return true;
+        }
+
+        return (int) $this->db->exec(
+            'UPDATE `' . self::ALERT_TABLE . "` SET status = 'pending', attempts = attempts + 1, updated_at = :now WHERE day = :day AND status = 'failed' AND attempts < " . self::MAX_ATTEMPTS,
+            [':day' => $day, ':now' => $now]
+        ) === 1;
     }
 
     public function finishAlert(string $day, bool $sent, string $now): void

@@ -19,6 +19,9 @@ final class FakeMysqlServer
 
     public bool $down = false;
 
+    /** Every statement on the alert table fails, including CREATE TABLE, as with a missing grant. */
+    public bool $alertDenied = false;
+
     /** @var list<array{0: string, 1: ?int, 2: \Closure(): void}> one-shot barriers run before a matching statement */
     private array $before = [];
 
@@ -91,6 +94,9 @@ final class FakeMysqlConnection
     {
         $this->server->arrive($sql, $this->id);
         $this->up();
+        if ($this->server->alertDenied && str_contains($sql, '`mod_enombalance_alert`')) {
+            throw new \RuntimeException('SQLSTATE[42000]: Syntax error or access violation: 1142 command denied');
+        }
         if (str_starts_with(trim($sql), 'CREATE TABLE IF NOT EXISTS')) {
             if (str_contains($sql, '`mod_enombalance_alert`')) {
                 $this->server->alerts ??= [];
