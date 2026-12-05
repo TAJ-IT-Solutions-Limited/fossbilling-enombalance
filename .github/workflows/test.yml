@@ -25,6 +25,8 @@ jobs:
       - run: find src tests bin -name '*.php' -print0 | xargs -0 -n1 php -l
       - name: Build the install package and validate the directory ZIP manifest
         run: php bin/package.php
+      - name: Package excludes repo-only files
+        run: php tests/package.php
       - run: php tests/alert.php
       - run: php tests/cron.php
       - name: Reject Twig names FOSSBilling 0.8.9 does not register

@@ -96,6 +96,14 @@ function package_assert(string $tarPath, array $files): void
             || str_starts_with($name, 'src/')
             || str_starts_with($name, 'preview/')
             || str_starts_with($name, 'tests/')
+            || str_starts_with($name, '.github/')
+            || str_starts_with($name, 'docs/')
+            || str_starts_with($name, 'bin/')
+            || $name === 'composer.json'
+            || $name === 'composer.lock'
+            || $name === '.gitignore'
+            || $name === '.gitattributes'
+            || str_starts_with($name, 'phpunit')
             || str_starts_with($name, 'Enombalance/')
             || str_contains($data, "\r")
         ) {
