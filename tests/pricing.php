@@ -102,7 +102,7 @@ namespace Pimple {
 }
 
 namespace {
-foreach (['Service', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'ChangedSincePreview', 'PriceCatalog', 'Api/Admin', 'Api/Guest'] as $file) {
+foreach (['FreeTlds', 'Service', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'ChangedSincePreview', 'PriceCatalog', 'Api/Admin', 'Api/Guest'] as $file) {
     require dirname(__DIR__) . '/src/' . $file . '.php';
 }
 

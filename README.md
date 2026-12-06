@@ -45,6 +45,42 @@ Rules:
 
 The audit and run tables (`mod_enombalance_price_audit`, `mod_enombalance_price_run`) are created on install, and on the first apply or cron run after an upgrade from 1.0.0.
 
+## Free domain TLDs
+
+FOSSBilling is the source of truth for which TLDs are free with hosting. The list is calculated, not ticked by hand. On the price sync page, **Free domain TLDs** is off until an administrator turns it on.
+
+The cap compares Enom's one-year reseller cost in USD (`resellerpricereg`, `resellerpricerenew`, `resellerpricetran` from `PE_GetRetailPricing`, or `PE_GetProductPrice` when a cost is missing). Those are Enom's cost. The prices stored on the FOSSBilling TLD row are the selling prices, and they are not used. Register, renew and transfer must each be present, above zero, and at or under the cap. The default cap is 20.00 USD. A missing or zero cost is not eligible.
+
+Left out automatically, without using the admin box:
+
+- Residency, local presence, nexus or an identity number. The parents are `.us`, `.ca`, `.eu`, `.au`, `.cn`, `.jp`, `.it`, `.fr`, `.sg`, `.nz`, `.be`, `.at`, `.nl` and `.es`. A second level follows its parent, so `.com.au` follows `.au`, `.com.es` follows `.es`, and `.co.uk` does not. `.de` is not in this list. DENIC does not require German presence.
+- Reputation, fixed on 6 Dec 2026: `.zip` and `.mov` (Google Registry, 3 May 2023), plus `.top`, `.xyz`, `.click`, `.icu`, `.cfd` and `.sbs` from the Spamhaus Botnet Threat Update most-abused tables for both Jul-Dec 2024 and Jul-Dec 2025. `.com`, `.net` and `.org` are in those tables by volume and are not excluded.
+- The sensitive blocklist, IDN (`xn--`), professional `*.pro`, the `.ae` family, a minimum registration above one year, registration that Enom does not offer, a premium price row, and the admin exclusion list.
+
+During a run, if the registrar adapter has `tldRequiresExtraAttributes`, that read-only check stands in for Enom `GetExtAttributes` and is called once per TLD that the lists would still allow. The result is kept on the run summary. The public endpoint does not call Enom. The adapter shipped today has no such method, so this check adds nothing until the adapter grows it. Premium domain names are still refused at checkout.
+
+The result replaces `config.free_tlds` on the selected hosting products. The default ids are 2, 3 and 4, which are Silver, Gold and Platinum only where those products have those ids. Confirm the id and the title before turning this on. `free_domain`, `free_transfer` and `free_domain_periods` are set to `1`, `1` and `["1Y"]`. No other config key is changed. A product that is missing, is not hosting, or whose config is not a JSON object stops the whole run, and nothing is written. The run log records the eligible TLDs, the ones added, the ones removed, and which products were updated. The price sync page shows the last run.
+
+The recalculation runs after a manual Apply and after the daily price cron when the switch is on, and from **Recalculate free TLDs**. It reads Enom again. It does not send a write command to Enom.
+
+### Public endpoint
+
+`GET` or `POST /api/guest/enombalance/free_tlds` needs no login. On this install that is `https://my.tajhost.com/api/guest/enombalance/free_tlds`.
+
+```json
+{"result": {
+  "updated_at": "2026-12-06T12:00:00Z",
+  "tlds": [".com", ".net", ".org"],
+  "products": [
+    {"id": 2, "title": "Silver", "free_tlds": [".com", ".net"], "free_transfer": true, "period": "1Y"}
+  ]
+}, "error": null}
+```
+
+`tlds` is the union of the selected products' stored `config.free_tlds`, sorted, lowercase, with the leading dot. `updated_at` is the last successful run in UTC, or null. Only enabled, active hosting products from the module's selection are listed. A disabled, hidden, addon, or non-hosting product is left out. The switch off, or no successful run, returns empty `tlds` and `products` and `updated_at` null. That is not an error. The response has no cost, cap, selling price, exclusion list, or Enom data.
+
+The reply is cached for 10 minutes in the FOSSBilling cache and dropped after a recalculation and when these settings are saved. FOSSBilling's guest API uses the `api_guest` rate limit: a token bucket of 100 requests per 60 seconds per IP, unless `rate_limiter.policies.api_guest` overrides it. The guest API sets no `Access-Control-Allow-Origin` header. A page on tajhost.com should request this from its own server.
+
 ## Catalog API
 
 `GET /api/guest/enombalance/catalog` returns the active TLDs that can be registered, from every registrar, at the FOSSBilling prices. It leaves out cost, registrar and blocklisted TLDs. The catalog covers every registrar by design: it lists what FOSSBilling sells, not only the Enom TLDs that the price sync manages. The result is cached for 10 minutes and the core `api_guest` rate limit applies.
@@ -81,4 +117,4 @@ This repository stays private until Simon says to publish.
 
 ## Limitations
 
-- The price sync page is English, like the settings page. The balance card is English and Arabic.
+- The price sync page, including free domain TLDs, is English, like the settings page. The balance card is English and Arabic.

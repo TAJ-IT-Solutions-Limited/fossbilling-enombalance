@@ -89,6 +89,57 @@ class Admin extends \FOSSBilling\Api\AbstractApi
     }
 
     /**
+     * @return array{enabled: bool, cap: float, exclude: list<string>, exclude_text: string, product_ids: list<int>, product_ids_text: string}
+     */
+    public function free_tlds_settings($data = []): array
+    {
+        $this->checkPermissions('enombalance', 'manage');
+
+        return $this->getService()->freeTldSettings();
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function free_tlds_update_settings($data): bool
+    {
+        $this->checkPermissions('enombalance', 'manage');
+        $this->checkPermissions('enombalance', 'manage_settings');
+        $this->requireCsrf();
+        $cap = \Box\Mod\Enombalance\FreeTlds::parseCap($data['cap'] ?? '20.00');
+        if ($cap === null) {
+            throw new \FOSSBilling\InformationException('The cap must be a USD amount from 0.01 to 200.00');
+        }
+        $ids = \Box\Mod\Enombalance\FreeTlds::parseProductIds((string) ($data['product_ids'] ?? '2, 3, 4'));
+        if ($ids === null) {
+            throw new \FOSSBilling\InformationException('Product ids must be one to twenty positive numbers, such as 2, 3, 4');
+        }
+        $exclude = \Box\Mod\Enombalance\PriceRules::parseExtra((string) ($data['exclude'] ?? ''));
+        $this->saveConfig([
+            'free_tlds_enabled' => !empty($data['enabled']) ? '1' : '0',
+            'free_tlds_cap' => number_format($cap, 2, '.', ''),
+            'free_tlds_products' => implode(', ', $ids),
+            'free_tlds_exclude' => implode(' ', $exclude),
+        ]);
+        $this->getService()->forgetFreeTlds();
+
+        return true;
+    }
+
+    /**
+     * Reads Enom cost and replaces free_tlds on the selected hosting products.
+     *
+     * @return array<string, mixed>
+     */
+    public function free_tlds_recalculate($data = []): array
+    {
+        $this->checkPermissions('enombalance', 'manage');
+        $this->requireCsrf();
+
+        return $this->getService()->recalculateFreeTlds(true);
+    }
+
+    /**
      * Read-only on FOSSBilling. Reads Enom prices only.
      *
      * @return array<string, mixed>

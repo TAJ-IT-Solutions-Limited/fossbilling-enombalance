@@ -21,4 +21,16 @@ class Guest extends \FOSSBilling\Api\AbstractApi
     {
         return $this->getService()->catalog();
     }
+
+    /**
+     * Free domain TLDs stored on the selected hosting products. No prices and no Enom.
+     * Cached for ten minutes. The core api_guest rate limit applies. This response sets
+     * no CORS header; FOSSBilling's guest API does not either.
+     *
+     * @return array{updated_at: ?string, tlds: list<string>, products: list<array<string, mixed>>}
+     */
+    public function free_tlds(): array
+    {
+        return $this->getService()->freeTldsPublic();
+    }
 }
