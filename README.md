@@ -45,6 +45,18 @@ Rules:
 
 The audit and run tables (`mod_enombalance_price_audit`, `mod_enombalance_price_run`) are created on install, and on the first apply or cron run after an upgrade from 1.0.0.
 
+## Free domain TLDs
+
+FOSSBilling is the source of truth for which TLDs are free with hosting. The list is calculated, not ticked by hand. On the price sync page, **Free domain TLDs** is off until an administrator turns it on.
+
+The cap compares Enom's one-year reseller cost in USD (`resellerpricereg`, `resellerpricerenew`, `resellerpricetran` from `PE_GetRetailPricing`, or `PE_GetProductPrice` when a cost is missing). Those are Enom's cost. The prices stored on the FOSSBilling TLD row are the selling prices, and they are not used. Register, renew and transfer must each be present, above zero, and at or under the cap. The default cap is 20.00 USD. A missing or zero cost is not eligible.
+
+Left out: a TLD whose price row is marked premium, the sensitive blocklist (adult, gambling, regulated, political or religious, and the other sensitive names), IDN (`xn--`), professional `*.pro`, the `.ae` family, a minimum registration above one year, registration that Enom does not offer, and the admin exclusion list. Country-code TLDs that the price sync refuses for residency or verification are allowed here when their cost is under the cap. Premium domain names are still refused at checkout by the Enom adapter; the price feed has no per-name premium flag.
+
+The result replaces `config.free_tlds` on the selected hosting products. The default ids are 2, 3 and 4, which are Silver, Gold and Platinum only where those products have those ids. Confirm the id and the title before turning this on. `free_domain`, `free_transfer` and `free_domain_periods` are set to `1`, `1` and `["1Y"]`. No other config key is changed. A product that is missing, is not hosting, or whose config is not a JSON object stops the whole run, and nothing is written. The run log records the eligible TLDs, the ones added, the ones removed, and which products were updated. The price sync page shows the last run.
+
+The recalculation runs after a manual Apply and after the daily price cron when the switch is on, and from **Recalculate free TLDs**. It reads Enom again. It does not send a write command to Enom.
+
 ## Catalog API
 
 `GET /api/guest/enombalance/catalog` returns the active TLDs that can be registered, from every registrar, at the FOSSBilling prices. It leaves out cost, registrar and blocklisted TLDs. The catalog covers every registrar by design: it lists what FOSSBilling sells, not only the Enom TLDs that the price sync manages. The result is cached for 10 minutes and the core `api_guest` rate limit applies.
@@ -81,4 +93,4 @@ This repository stays private until Simon says to publish.
 
 ## Limitations
 
-- The price sync page is English, like the settings page. The balance card is English and Arabic.
+- The price sync page, including free domain TLDs, is English, like the settings page. The balance card is English and Arabic.

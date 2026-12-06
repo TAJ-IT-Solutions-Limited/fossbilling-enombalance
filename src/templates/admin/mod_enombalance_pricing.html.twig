@@ -89,6 +89,51 @@
     </div>
 </div>
 
+<div class="card mb-3" lang="en">
+    <div class="card-header"><h3 class="card-title">Free domain TLDs</h3></div>
+    <div class="card-body">
+        <p class="text-muted">After each price sync, and when you recalculate, the selected hosting products get a new <code>free_tlds</code> list. The cap is Enom's one-year reseller cost in USD for register, renew and transfer. The selling price is not used. A missing cost is left off the list. Country-code TLDs are included when they are under the cap. The sensitive list, the .ae family and your exclusion list are not. Confirm the product ids by name before turning this on.</p>
+        <form action="{{ 'enombalance/free_tlds_update_settings'|api_url(role: 'admin') }}" {{ fb_api_form({message: 'Settings saved'|trans, redirect: 'enombalance/pricing'|url}) }}>
+            <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" id="free_tlds_enabled" name="enabled" value="1"{% if free_tld_settings.enabled %} checked{% endif %}>
+                <label class="form-check-label" for="free_tlds_enabled">Replace free TLDs on the selected products</label>
+            </div>
+            <label for="free_tlds_cap">Cap, USD</label>
+            <input id="free_tlds_cap" class="form-control mb-2" name="cap" value="{{ free_tld_settings.cap|number_format(2, '.', '') }}" inputmode="decimal">
+            <label for="free_tlds_products">Hosting product ids</label>
+            <input id="free_tlds_products" class="form-control mb-2" name="product_ids" value="{{ free_tld_settings.product_ids_text }}">
+            <p class="text-muted">Default 2, 3, 4 is Silver, Gold and Platinum only where those ids are those products. A product that is not hosting is refused and nothing is written.</p>
+            <label for="free_tlds_exclude">Never offer these TLDs</label>
+            <textarea id="free_tlds_exclude" class="form-control" name="exclude" rows="3">{{ free_tld_settings.exclude_text }}</textarea>
+            <p class="text-muted">Spaces or commas. This is separate from the price-sync blocklist.</p>
+            <button class="btn btn-primary" type="submit">Save</button>
+        </form>
+        <form class="mt-3" action="{{ 'enombalance/free_tlds_recalculate'|api_url(role: 'admin') }}" {{ fb_api_form({message: 'Free TLDs recalculated'|trans, redirect: 'enombalance/pricing'|url}) }}>
+            <button class="btn btn-secondary" type="submit">Recalculate free TLDs</button>
+        </form>
+        {% if free_tld_run %}
+        <div class="mt-3">
+            <h4 class="h5">Last run {{ free_tld_run.created_at }}</h4>
+            {% if free_tld_run.summary.error is defined %}
+            <div class="alert alert-danger" role="alert">{{ free_tld_run.summary.error }}</div>
+            {% endif %}
+            {% if free_tld_run.summary.eligible_count is defined %}
+            <p>Eligible {{ free_tld_run.summary.eligible_count }} at cap {{ free_tld_run.summary.cap|default(0)|number_format(2, '.', '') }} USD. Added {{ free_tld_run.summary.added|default([])|join(', ') }}. Removed {{ free_tld_run.summary.removed|default([])|join(', ') }}.</p>
+            <p>Missing cost {{ free_tld_run.summary.missing_cost|default(0) }} · Above cap {{ free_tld_run.summary.above_cap|default(0) }} · Premium {{ free_tld_run.summary.premium|default(0) }} · Excluded {{ free_tld_run.summary.excluded|default(0) }}</p>
+            <ul>
+            {% for product in free_tld_run.summary.products|default([]) %}
+                <li>#{{ product.id }} {{ product.title }} — {{ product.updated ? 'updated' : 'unchanged' }}</li>
+            {% endfor %}
+            </ul>
+            <p>{{ free_tld_run.summary.eligible|default([])|slice(0, 24)|join(', ') }}{% if free_tld_run.summary.eligible|default([])|length > 24 %} …{% endif %}</p>
+            {% endif %}
+        </div>
+        {% else %}
+        <p class="text-muted mt-3">No free TLD run yet.</p>
+        {% endif %}
+    </div>
+</div>
+
 <div class="card" lang="en">
     <div class="card-header"><h3 class="card-title">Audit log, last 100 entries</h3></div>
     <div class="card-body">

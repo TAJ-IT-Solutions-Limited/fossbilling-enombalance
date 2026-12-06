@@ -67,6 +67,8 @@ class Admin implements \FOSSBilling\InjectionAwareInterface
             'preview' => $preview,
             'audit' => $service->pricingAudit(),
             'pricing_settings' => $service->pricingSettings(),
+            'free_tld_settings' => $service->freeTldSettings(),
+            'free_tld_run' => $service->latestFreeTldRun(),
         ]);
     }
 }

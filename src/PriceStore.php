@@ -92,6 +92,26 @@ final class PriceStore
         );
     }
 
+    /**
+     * @return array{summary: array<string, mixed>, created_at: string}|null
+     */
+    public function latest(string $source): ?array
+    {
+        $row = $this->db->getRow(
+            'SELECT summary, created_at FROM `' . self::RUN_TABLE . '` WHERE source = :source ORDER BY id DESC LIMIT 1',
+            [':source' => $source]
+        );
+        if (!is_array($row) || !isset($row['created_at'])) {
+            return null;
+        }
+        $summary = json_decode((string) ($row['summary'] ?? ''), true);
+
+        return [
+            'summary' => is_array($summary) ? $summary : [],
+            'created_at' => (string) $row['created_at'],
+        ];
+    }
+
     public function lastRun(string $source): ?string
     {
         $value = $this->db->getCell(

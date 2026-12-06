@@ -95,6 +95,7 @@ final class PriceSource
         }
         $min = filter_var($item['min_years'] ?? null, FILTER_VALIDATE_INT);
         $row['min_years'] = is_int($min) && $min >= 1 && $min <= 10 ? $min : 1;
+        $row['premium'] = self::flag($item['premium'] ?? $item['ispremium'] ?? $item['is_premium'] ?? false);
 
         return $row;
     }

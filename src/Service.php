@@ -200,6 +200,42 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     }
 
     /**
+     * @return array{enabled: bool, cap: float, exclude: list<string>, exclude_text: string, product_ids: list<int>, product_ids_text: string}
+     */
+    public function freeTldSettings(): array
+    {
+        $config = $this->di['mod_config']('enombalance') ?: [];
+        $cap = FreeTlds::parseCap($config['free_tlds_cap'] ?? null) ?? FreeTlds::DEFAULT_CAP;
+        $exclude = PriceRules::parseExtra((string) ($config['free_tlds_exclude'] ?? ''));
+        $ids = FreeTlds::parseProductIds((string) ($config['free_tlds_products'] ?? ''));
+        if ($ids === null) {
+            $ids = FreeTlds::DEFAULT_PRODUCT_IDS;
+        }
+
+        return [
+            'enabled' => !empty($config['free_tlds_enabled']),
+            'cap' => $cap,
+            'exclude' => $exclude,
+            'exclude_text' => implode(' ', $exclude),
+            'product_ids' => $ids,
+            'product_ids_text' => implode(', ', $ids),
+        ];
+    }
+
+    /**
+     * @return array{summary: array<string, mixed>, created_at: string}|null
+     */
+    public function latestFreeTldRun(): ?array
+    {
+        $this->assertPricingManage();
+        try {
+            return $this->store()->latest('free_tlds');
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
      * Reads Enom and the FOSSBilling TLD table. Writes nothing.
      *
      * @return array<string, mixed>
@@ -230,6 +266,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         }
 
         $result = $this->applyPreview($preview, $confirmed, 'manual', $adminId);
+        $this->markFreeTldsAfterSync();
         $problems = [];
         if ($result['changed'] !== []) {
             $problems[] = 'Changed since the preview, run Preview again: .' . implode(', .', $result['changed']);
@@ -268,6 +305,9 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
                 $result = null;
                 if (!empty($preview['ok']) && $autoApply) {
                     $result = $this->applyPreview($preview, [], 'cron', null);
+                }
+                if (!empty($preview['ok'])) {
+                    $this->markFreeTldsAfterSync();
                 }
                 $summary = !empty($preview['ok']) ? $preview['summary'] : ['error' => $preview['error'] ?? 'Could not read Enom prices'];
                 $store->run('cron', ['auto_apply' => $autoApply, 'summary' => $summary, 'result' => $result], $this->now());
@@ -597,6 +637,113 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         $time = $last !== null ? strtotime($last) : false;
 
         return $time !== false && $time > time() - 23 * 3600;
+    }
+
+    /**
+     * Replaces free_tlds on the selected hosting products from Enom's one-year reseller cost.
+     * A missing cost is never treated as free. The switch must be on.
+     *
+     * @return array<string, mixed>
+     */
+    public function recalculateFreeTlds(bool $manual): array
+    {
+        if ($manual) {
+            $this->assertPricingManage();
+        }
+        $settings = $this->freeTldSettings();
+        if (!$settings['enabled']) {
+            if ($manual) {
+                throw new \FOSSBilling\InformationException('Free TLD marking is off');
+            }
+
+            return ['ok' => true, 'skipped' => true];
+        }
+        $store = $this->store();
+        $store->ensureSchema();
+        if (!$store->lock('enombalance_free_tlds')) {
+            if ($manual) {
+                throw new \FOSSBilling\InformationException('Free TLD marking is already running. Try again in a minute.');
+            }
+
+            return ['ok' => false, 'error' => 'Free TLD marking is already running'];
+        }
+        try {
+            $read = $this->readFreeTldPrices($settings['exclude']);
+            if (empty($read['ok'])) {
+                $summary = ['ok' => false, 'error' => (string) ($read['error'] ?? 'Could not read Enom prices'), 'added' => [], 'removed' => [], 'products' => []];
+                $store->run('free_tlds', $summary, $this->now());
+                if ($manual) {
+                    throw new \FOSSBilling\InformationException($summary['error']);
+                }
+
+                return $summary;
+            }
+            $selected = FreeTlds::select($read['rows'], $settings['cap'], $settings['exclude']);
+            $written = FreeTlds::writeProducts($this->di['db'], $settings['product_ids'], $selected['tlds']);
+            $summary = [
+                'ok' => !empty($written['ok']),
+                'cap' => $settings['cap'],
+                'eligible' => $selected['tlds'],
+                'eligible_count' => count($selected['tlds']),
+                'missing_cost' => $selected['missing_cost'],
+                'above_cap' => $selected['above_cap'],
+                'premium' => $selected['premium'],
+                'excluded' => $selected['excluded'],
+                'added' => $written['added'],
+                'removed' => $written['removed'],
+                'products' => $written['products'],
+            ];
+            if (empty($written['ok'])) {
+                $summary['error'] = (string) ($written['error'] ?? 'No free TLD list was written.');
+            }
+            $store->run('free_tlds', $summary, $this->now());
+            $this->log('info', 'Free TLD marking: ' . json_encode([
+                'eligible' => $summary['eligible_count'],
+                'added' => $summary['added'],
+                'removed' => $summary['removed'],
+                'products' => array_map(static fn (array $product): int => (int) ($product['id'] ?? 0), $summary['products']),
+            ], JSON_UNESCAPED_SLASHES));
+            if ($manual && empty($written['ok'])) {
+                throw new \FOSSBilling\InformationException($summary['error']);
+            }
+
+            return $summary;
+        } finally {
+            $store->unlock('enombalance_free_tlds');
+        }
+    }
+
+    private function markFreeTldsAfterSync(): void
+    {
+        try {
+            $this->recalculateFreeTlds(false);
+        } catch (\Throwable $e) {
+            $this->log('warning', 'Free TLD marking after the price sync failed');
+        }
+    }
+
+    /**
+     * @param list<string> $exclude
+     * @return array{ok: bool, rows?: array<string, array<string, mixed>>, error?: string}
+     */
+    private function readFreeTldPrices(array $exclude): array
+    {
+        try {
+            $registrar = $this->di['db']->findOne('TldRegistrar', 'registrar = ?', ['Enom']);
+        } catch (\Throwable $e) {
+            $registrar = null;
+        }
+        if (!is_object($registrar)) {
+            return ['ok' => false, 'error' => 'The Enom registrar is not configured in FOSSBilling'];
+        }
+        try {
+            $adapter = $this->di['mod_service']('servicedomain')->registrarGetRegistrarAdapter($registrar);
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'error' => 'Could not load the Enom registrar'];
+        }
+        $needsCost = static fn (string $tld): bool => FreeTlds::policyBlock($tld, $exclude) === null;
+
+        return (new PriceSource(200))->read($adapter, $needsCost);
     }
 
     private function forgetCatalog(): void

@@ -220,8 +220,8 @@ namespace Box\Mod\Enombalance {
          */
         public static function grants(): iterable
         {
-            $reads = ['card', 'refresh', 'settings', 'pricing_settings', 'pricing_preview', 'pricing_apply', 'pricing_audit'];
-            $writes = ['update_settings', 'pricing_update_settings'];
+            $reads = ['card', 'refresh', 'settings', 'pricing_settings', 'pricing_preview', 'pricing_apply', 'pricing_audit', 'free_tlds_settings', 'free_tlds_recalculate'];
+            $writes = ['update_settings', 'pricing_update_settings', 'free_tlds_update_settings'];
 
             yield 'no module access' => [[], []];
             yield 'module access only' => [['access' => true], []];
@@ -240,7 +240,7 @@ namespace Box\Mod\Enombalance {
         #[\PHPUnit\Framework\Attributes\DataProvider('grants')]
         public function testEachEndpointNeedsItsPermission(array $grant, array $allowed): void
         {
-            $endpoints = ['card', 'refresh', 'settings', 'update_settings', 'pricing_settings', 'pricing_update_settings', 'pricing_preview', 'pricing_apply', 'pricing_audit'];
+            $endpoints = ['card', 'refresh', 'settings', 'update_settings', 'pricing_settings', 'pricing_update_settings', 'pricing_preview', 'pricing_apply', 'pricing_audit', 'free_tlds_settings', 'free_tlds_update_settings', 'free_tlds_recalculate'];
             $permitted = [];
             foreach ($endpoints as $endpoint) {
                 [$api, $service, $saved] = self::api($grant === [] ? [] : ['enombalance' => $grant]);

@@ -32,6 +32,7 @@ jobs:
       - name: Reject Twig names FOSSBilling 0.8.9 does not register
         run: php tests/twig-filters.php
       - run: php tests/pricing.php
+      - run: php tests/free-tlds.php
       - name: Install the locked test dependencies
         run: |
           composer validate --strict

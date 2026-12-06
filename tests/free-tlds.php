@@ -1,0 +1,150 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Free-with-hosting TLDs are chosen from Enom's one-year reseller cost, not the selling price.
+ *
+ * php tests/free-tlds.php
+ */
+
+require dirname(__DIR__) . '/src/PriceRules.php';
+require dirname(__DIR__) . '/src/PriceSource.php';
+require dirname(__DIR__) . '/src/FreeTlds.php';
+
+use Box\Mod\Enombalance\FreeTlds;
+
+$failed = 0;
+
+function check(bool $ok, string $label): void
+{
+    global $failed;
+    if (!$ok) {
+        $failed++;
+    }
+    fwrite($ok ? STDOUT : STDERR, ($ok ? 'ok ' : 'FAIL ') . $label . "\n");
+}
+
+function offer(string $tld, ?float $register, ?float $renew, ?float $transfer, float $retail = 99.0, array $extra = []): array
+{
+    return array_merge([
+        'tld' => $tld,
+        'retail' => ['register' => $retail, 'renew' => $retail, 'transfer' => $retail],
+        'cost' => ['register' => $register, 'renew' => $renew, 'transfer' => $transfer],
+        'enabled' => ['register' => true, 'renew' => true, 'transfer' => true],
+        'min_years' => 1,
+        'premium' => false,
+    ], $extra);
+}
+
+$cap = FreeTlds::select([
+    'cheap' => offer('cheap', 8.0, 9.0, 20.0, 80.0),
+    'retail-cheap' => offer('retail-cheap', 50.0, 4.0, 4.0, 4.0),
+    'edge' => offer('edge', 20.0, 20.0, 20.0),
+    'over' => offer('over', 20.01, 1.0, 1.0),
+    'missing' => offer('missing', 1.0, null, 1.0),
+    'zero' => offer('zero', 0.0, 1.0, 1.0),
+    'xxx' => offer('xxx', 1.0, 1.0, 1.0),
+    'de' => offer('de', 5.0, 5.0, 5.0),
+    'ae' => offer('co.ae', 1.0, 1.0, 1.0),
+    'shop' => offer('shop', 1.0, 1.0, 1.0),
+    'premium' => offer('premium', 1.0, 1.0, 1.0, 99.0, ['premium' => true]),
+    'two-year' => offer('two', 1.0, 1.0, 1.0, 99.0, ['min_years' => 2]),
+    'closed' => offer('closed', 1.0, 1.0, 1.0, 99.0, ['enabled' => ['register' => false, 'renew' => true, 'transfer' => true]]),
+], 20.0, ['shop']);
+
+check($cap['tlds'] === ['.cheap', '.de', '.edge'], 'cost at or under the cap is eligible, including a country-code TLD');
+check(!in_array('.retail-cheap', $cap['tlds'], true), 'a low selling price does not make a high cost eligible');
+check($cap['above_cap'] === 2 && $cap['missing_cost'] === 2, 'a cost over the cap, a missing cost and a zero cost are not free');
+check($cap['excluded'] === 3 && $cap['premium'] === 1 && $cap['min_years'] === 1 && $cap['not_offered'] === 1, 'sensitive, admin, .ae, premium, multi-year and closed TLDs are counted out');
+check(FreeTlds::policyBlock('de', []) === null && FreeTlds::policyBlock('xxx', []) !== null, 'a country code is allowed and a sensitive TLD is not');
+check(FreeTlds::parseCap('20.00') === 20.0 && FreeTlds::parseCap('0') === null && FreeTlds::parseCap('200.01') === null, 'the cap is a USD amount from 0.01 to 200');
+check(FreeTlds::parseProductIds('4, 2, 3, 2') === [4, 2, 3] && FreeTlds::parseProductIds('2, gold') === null, 'product ids are positive numbers');
+
+$kept = [
+    'quota' => '10GB',
+    'free_tlds' => ['.net', '.shop'],
+    'free_domain' => true,
+    'free_transfer' => '1',
+    'free_domain_periods' => ['1Y', '2Y'],
+];
+
+final class FreeDb
+{
+    /** @var array<int, array<string, mixed>> */
+    public array $products = [];
+    public int $updates = 0;
+    public bool $transactions = true;
+
+    public function transaction(callable $callback): mixed
+    {
+        if (!$this->transactions) {
+            throw new RuntimeException('no transaction support');
+        }
+        $snapshot = $this->products;
+        try {
+            return $callback();
+        } catch (Throwable $e) {
+            $this->products = $snapshot;
+            throw $e;
+        }
+    }
+
+    public function getRow(string $sql, array $params = []): array
+    {
+        if (!str_contains($sql, 'FOR UPDATE') || !str_contains($sql, 'FROM product')) {
+            throw new RuntimeException('product read without a row lock');
+        }
+        $id = (int) ($params[':id'] ?? 0);
+
+        return $this->products[$id] ?? [];
+    }
+
+    public function exec(string $sql, array $params = []): void
+    {
+        if (!str_starts_with($sql, 'UPDATE product SET config')) {
+            throw new RuntimeException('unexpected statement');
+        }
+        if (($params[':type'] ?? '') !== 'hosting') {
+            throw new RuntimeException('update was not limited to hosting');
+        }
+        $id = (int) $params[':id'];
+        if (($this->products[$id]['type'] ?? '') !== 'hosting') {
+            throw new RuntimeException('a non-hosting row was updated');
+        }
+        $this->products[$id]['config'] = $params[':config'];
+        ++$this->updates;
+    }
+}
+
+$db = new FreeDb();
+$db->products[2] = ['id' => 2, 'title' => 'Silver', 'type' => 'hosting', 'config' => json_encode($kept, JSON_THROW_ON_ERROR)];
+$db->products[3] = ['id' => 3, 'title' => 'Gold', 'type' => 'hosting', 'config' => json_encode(['quota' => '20GB', 'free_tlds' => ['.cheap', '.de', '.edge'], 'free_domain' => 1, 'free_transfer' => 1, 'free_domain_periods' => ['1Y']], JSON_THROW_ON_ERROR)];
+$db->products[9] = ['id' => 9, 'title' => 'Domain', 'type' => 'domain', 'config' => json_encode(['tld' => '.com'], JSON_THROW_ON_ERROR)];
+$domainConfig = $db->products[9]['config'];
+
+$refused = FreeTlds::writeProducts($db, [2, 9], ['.cheap']);
+check($refused['ok'] === false && str_contains($refused['error'], 'not a hosting product') && $db->updates === 0, 'a non-hosting product refuses the whole write');
+check($db->products[2]['config'] === json_encode($kept, JSON_THROW_ON_ERROR) && $db->products[9]['config'] === $domainConfig, 'a refused write leaves every config untouched');
+
+$written = FreeTlds::writeProducts($db, [2, 3], ['.cheap', '.de', '.edge']);
+check($written['ok'] === true && $written['added'] === ['.cheap', '.de', '.edge'] && $written['removed'] === ['.net', '.shop'], 'added and removed are the change from the previous lists');
+check($written['products'][0]['updated'] === true && $written['products'][1]['updated'] === false && $db->updates === 1, 'an already matching product is not written again');
+$silver = json_decode($db->products[2]['config'], true);
+check($silver['quota'] === '10GB' && $silver['free_tlds'] === ['.cheap', '.de', '.edge'] && $silver['free_domain'] === 1 && $silver['free_transfer'] === 1 && $silver['free_domain_periods'] === ['1Y'], 'only the free-domain keys change');
+
+$again = FreeTlds::writeProducts($db, [2, 3], ['.cheap', '.de', '.edge']);
+check($again['ok'] === true && $again['added'] === [] && $again['removed'] === [] && $db->updates === 1, 'a second run with the same list writes nothing');
+
+$missing = FreeTlds::writeProducts($db, [2, 8], ['.cheap']);
+check($missing['ok'] === false && str_contains($missing['error'], 'was not found') && $db->updates === 1, 'a missing product refuses the write');
+
+$db->products[4] = ['id' => 4, 'title' => 'Platinum', 'type' => 'hosting', 'config' => '[]'];
+$bad = FreeTlds::writeProducts($db, [4], ['.cheap']);
+check($bad['ok'] === false && str_contains($bad['error'], 'not a JSON object') && $db->products[4]['config'] === '[]', 'a JSON array config is refused');
+
+if ($failed > 0) {
+    fwrite(STDERR, "$failed failed\n");
+    exit(1);
+}
+echo "all passed\n";
