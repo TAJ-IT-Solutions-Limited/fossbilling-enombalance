@@ -24,14 +24,100 @@ final class FreeTlds
     public const DEFAULT_PRODUCT_IDS = [2, 3, 4];
 
     /**
+     * Parents that need more than a normal contact: local presence, nexus, or an identity
+     * number. Taken from the price-sync residency list on 6 Dec 2026, with .de, .nl and .es
+     * removed: DENIC no longer requires German presence, and Simon's check keeps .nl and .es
+     * eligible until Enom GetExtAttributes says otherwise. A second level inherits its parent,
+     * so .com.au follows .au and .co.uk does not follow a restricted parent.
+     *
+     * @var list<string>
+     */
+    public const RESTRICTED = ['us', 'ca', 'eu', 'au', 'cn', 'jp', 'it', 'fr', 'sg', 'nz', 'be', 'at'];
+
+    /**
+     * Not fetched at runtime. Chosen 6 Dec 2026.
+     *
+     * .zip and .mov: Google Registry, 3 May 2023. They collide with file extensions.
+     * https://blog.google/products/registry/google-registry-zip-mov/
+     *
+     * The others are in Spamhaus Botnet Threat Update "most abused top-level domains"
+     * in both Jul-Dec 2024 and Jul-Dec 2025, and are not general-purpose names.
+     * .com, .net, .org, .info, .biz, .shop, .online, .site and .store are in those
+     * tables by volume and are not listed here.
+     * https://content.spamhaus.org/b1e35611-db7c-4d58-8e9a-a0cfa1e8c534.pdf
+     * https://content.spamhaus.org/30bc0262-14ee-42d9-93bb-31985ef89497.pdf
+     *
+     * @var list<string>
+     */
+    public const REPUTATION = ['zip', 'mov', 'top', 'xyz', 'click', 'icu', 'cfd', 'sbs'];
+
+    /**
+     * @return list<string> dotted, sorted
+     */
+    public static function dotted(array $names): array
+    {
+        $out = [];
+        foreach ($names as $name) {
+            $normal = PriceRules::normalize((string) $name);
+            if ($normal !== '') {
+                $out[] = '.' . $normal;
+            }
+        }
+        $out = array_values(array_unique($out));
+        sort($out);
+
+        return $out;
+    }
+
+    /**
+     * @param list<string> $enomRestricted normalised names Enom marked as needing extra attributes
+     */
+    public static function automatic(string $tld, array $enomRestricted = []): ?string
+    {
+        $tld = PriceRules::normalize($tld);
+        if ($tld === '') {
+            return null;
+        }
+        foreach (self::suffixes($tld) as $suffix) {
+            if (in_array($suffix, self::REPUTATION, true)) {
+                return 'reputation';
+            }
+        }
+        foreach (self::suffixes($tld) as $suffix) {
+            if (in_array($suffix, self::RESTRICTED, true) || in_array($suffix, $enomRestricted, true)) {
+                return 'restricted';
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function suffixes(string $tld): array
+    {
+        $parts = explode('.', $tld);
+        $out = [];
+        for ($i = 0, $n = count($parts); $i < $n; $i++) {
+            $out[] = implode('.', array_slice($parts, $i));
+        }
+
+        return $out;
+    }
+
+    /**
      * @param array<string, array<string, mixed>> $rows PriceSource rows, keyed by TLD
      * @param list<string> $exclude admin exclusion list, already normalised
-     * @return array{tlds: list<string>, missing_cost: int, above_cap: int, premium: int, excluded: int, not_offered: int, min_years: int}
+     * @param list<string> $enomRestricted normalised names that need Enom extended attributes
+     * @return array{tlds: list<string>, missing_cost: int, above_cap: int, premium: int, excluded: int, restricted: int, restricted_tlds: list<string>, reputation: int, reputation_tlds: list<string>, not_offered: int, min_years: int}
      */
-    public static function select(array $rows, float $cap, array $exclude): array
+    public static function select(array $rows, float $cap, array $exclude, array $enomRestricted = []): array
     {
         $capCents = self::cents($cap);
         $tlds = [];
+        $restricted = [];
+        $reputation = [];
         $counts = ['missing_cost' => 0, 'above_cap' => 0, 'premium' => 0, 'excluded' => 0, 'not_offered' => 0, 'min_years' => 0];
         foreach ($rows as $row) {
             if (!is_array($row)) {
@@ -43,6 +129,15 @@ final class FreeTlds
             }
             if (!empty($row['premium'])) {
                 ++$counts['premium'];
+                continue;
+            }
+            $automatic = self::automatic($name, $enomRestricted);
+            if ($automatic === 'reputation') {
+                $reputation[] = '.' . $name;
+                continue;
+            }
+            if ($automatic === 'restricted') {
+                $restricted[] = '.' . $name;
                 continue;
             }
             if (self::policyBlock($name, $exclude) !== null) {
@@ -86,13 +181,17 @@ final class FreeTlds
         }
         $tlds = array_values(array_unique($tlds));
         sort($tlds);
+        $restricted = array_values(array_unique($restricted));
+        sort($restricted);
+        $reputation = array_values(array_unique($reputation));
+        sort($reputation);
 
-        return ['tlds' => $tlds] + $counts;
+        return ['tlds' => $tlds, 'restricted' => count($restricted), 'restricted_tlds' => $restricted, 'reputation' => count($reputation), 'reputation_tlds' => $reputation] + $counts;
     }
 
     /**
-     * Sensitive names, IDN, professional .pro and the .ae family. Country-code TLDs
-     * on the price-sync residency list are allowed here when their cost is under the cap.
+     * Sensitive names, IDN, professional .pro and the .ae family.
+     * Residency is handled by automatic(), not here.
      *
      * @param list<string> $exclude
      */
@@ -316,8 +415,8 @@ final class FreeTlds
                     if ($changed) {
                         $next = $item['config'];
                         $next['free_tlds'] = $tlds;
-                        $next['free_domain'] = 1;
-                        $next['free_transfer'] = 1;
+                        $next['free_domain'] = '1';
+                        $next['free_transfer'] = '1';
                         $next['free_domain_periods'] = ['1Y'];
                         $encoded = json_encode($next, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                         if ($encoded === false) {
@@ -400,7 +499,7 @@ final class FreeTlds
         $transfer = $config['free_transfer'] ?? false;
         $periods = $config['free_domain_periods'] ?? null;
 
-        return self::flagOn($domain) && self::flagOn($transfer) && $periods === ['1Y'];
+        return $domain === '1' && $transfer === '1' && $periods === ['1Y'];
     }
 
     private static function flagOn(mixed $value): bool

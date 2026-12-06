@@ -722,7 +722,8 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
 
                 return $summary;
             }
-            $selected = FreeTlds::select($read['rows'], $settings['cap'], $settings['exclude']);
+            $probe = $this->enomRequirements($read['rows'], $settings['cap'], $settings['exclude']);
+            $selected = FreeTlds::select($read['rows'], $settings['cap'], $settings['exclude'], $probe['tlds']);
             $written = FreeTlds::writeProducts($this->di['db'], $settings['product_ids'], $selected['tlds']);
             $summary = [
                 'ok' => !empty($written['ok']),
@@ -733,6 +734,11 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
                 'above_cap' => $selected['above_cap'],
                 'premium' => $selected['premium'],
                 'excluded' => $selected['excluded'],
+                'restricted' => $selected['restricted'],
+                'restricted_tlds' => $selected['restricted_tlds'],
+                'reputation' => $selected['reputation'],
+                'reputation_tlds' => $selected['reputation_tlds'],
+                'enom_requirements' => $probe['available'] ? 'GetExtAttributes' : 'adapter has no tldRequiresExtraAttributes',
                 'added' => $written['added'],
                 'removed' => $written['removed'],
                 'products' => $written['products'],
@@ -786,9 +792,47 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         } catch (\Throwable $e) {
             return ['ok' => false, 'error' => 'Could not load the Enom registrar'];
         }
-        $needsCost = static fn (string $tld): bool => FreeTlds::policyBlock($tld, $exclude) === null;
+        $needsCost = static fn (string $tld): bool => FreeTlds::automatic($tld) === null && FreeTlds::policyBlock($tld, $exclude) === null;
 
         return (new PriceSource(200))->read($adapter, $needsCost);
+    }
+
+    /**
+     * Once per run, and only for TLDs the built-in lists would still allow.
+     * The public endpoint does not call this. The installed adapter has no
+     * GetExtAttributes method, so the result is empty until it does.
+     *
+     * @param array<string, array<string, mixed>> $rows
+     * @param list<string> $exclude
+     * @return array{available: bool, tlds: list<string>}
+     */
+    private function enomRequirements(array $rows, float $cap, array $exclude): array
+    {
+        try {
+            $registrar = $this->di['db']->findOne('TldRegistrar', 'registrar = ?', ['Enom']);
+            $adapter = is_object($registrar)
+                ? $this->di['mod_service']('servicedomain')->registrarGetRegistrarAdapter($registrar)
+                : null;
+        } catch (\Throwable $e) {
+            $adapter = null;
+        }
+        if (!is_object($adapter) || !method_exists($adapter, 'tldRequiresExtraAttributes')) {
+            return ['available' => false, 'tlds' => []];
+        }
+        $candidates = FreeTlds::select($rows, $cap, $exclude)['tlds'];
+        $restricted = [];
+        foreach ($candidates as $dotted) {
+            $name = PriceRules::normalize($dotted);
+            try {
+                if ($adapter->tldRequiresExtraAttributes($name) === true) {
+                    $restricted[] = $name;
+                }
+            } catch (\Throwable $e) {
+                continue;
+            }
+        }
+
+        return ['available' => true, 'tlds' => $restricted];
     }
 
     private function lastSuccessfulFreeTldAt(): ?string

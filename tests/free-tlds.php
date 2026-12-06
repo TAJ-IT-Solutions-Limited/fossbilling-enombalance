@@ -46,6 +46,26 @@ $cap = FreeTlds::select([
     'zero' => offer('zero', 0.0, 1.0, 1.0),
     'xxx' => offer('xxx', 1.0, 1.0, 1.0),
     'de' => offer('de', 5.0, 5.0, 5.0),
+    'nl' => offer('nl', 5.0, 5.0, 5.0),
+    'es' => offer('es', 5.0, 5.0, 5.0),
+    'uk' => offer('co.uk', 5.0, 5.0, 5.0),
+    'net' => offer('net', 5.0, 5.0, 5.0),
+    'org' => offer('org', 5.0, 5.0, 5.0),
+    'ca' => offer('ca', 5.0, 5.0, 5.0),
+    'au' => offer('au', 5.0, 5.0, 5.0),
+    'comau' => offer('com.au', 5.0, 5.0, 5.0),
+    'netau' => offer('net.au', 5.0, 5.0, 5.0),
+    'orgau' => offer('org.au', 5.0, 5.0, 5.0),
+    'us' => offer('us', 5.0, 5.0, 5.0),
+    'eu' => offer('eu', 5.0, 5.0, 5.0),
+    'fr' => offer('fr', 5.0, 5.0, 5.0),
+    'it' => offer('it', 5.0, 5.0, 5.0),
+    'cn' => offer('cn', 5.0, 5.0, 5.0),
+    'comcn' => offer('com.cn', 5.0, 5.0, 5.0),
+    'netcn' => offer('net.cn', 5.0, 5.0, 5.0),
+    'orgcn' => offer('org.cn', 5.0, 5.0, 5.0),
+    'zip' => offer('zip', 5.0, 5.0, 5.0),
+    'mov' => offer('mov', 5.0, 5.0, 5.0),
     'ae' => offer('co.ae', 1.0, 1.0, 1.0),
     'shop' => offer('shop', 1.0, 1.0, 1.0),
     'premium' => offer('premium', 1.0, 1.0, 1.0, 99.0, ['premium' => true]),
@@ -53,11 +73,23 @@ $cap = FreeTlds::select([
     'closed' => offer('closed', 1.0, 1.0, 1.0, 99.0, ['enabled' => ['register' => false, 'renew' => true, 'transfer' => true]]),
 ], 20.0, ['shop']);
 
-check($cap['tlds'] === ['.cheap', '.de', '.edge'], 'cost at or under the cap is eligible, including a country-code TLD');
+$kept = ['.cheap', '.co.uk', '.de', '.edge', '.es', '.net', '.nl', '.org'];
+sort($kept);
+check($cap['tlds'] === $kept, 'open TLDs under the cap stay eligible, including .de .nl .es and .co.uk');
 check(!in_array('.retail-cheap', $cap['tlds'], true), 'a low selling price does not make a high cost eligible');
 check($cap['above_cap'] === 2 && $cap['missing_cost'] === 2, 'a cost over the cap, a missing cost and a zero cost are not free');
 check($cap['excluded'] === 3 && $cap['premium'] === 1 && $cap['min_years'] === 1 && $cap['not_offered'] === 1, 'sensitive, admin, .ae, premium, multi-year and closed TLDs are counted out');
-check(FreeTlds::policyBlock('de', []) === null && FreeTlds::policyBlock('xxx', []) !== null, 'a country code is allowed and a sensitive TLD is not');
+$examples = ['.au', '.ca', '.cn', '.com.au', '.com.cn', '.eu', '.fr', '.it', '.net.au', '.net.cn', '.org.au', '.org.cn', '.us'];
+foreach ($examples as $tld) {
+    check(in_array($tld, $cap['restricted_tlds'], true), $tld . ' is left out for residency');
+}
+check(in_array('.zip', $cap['reputation_tlds'], true) && in_array('.mov', $cap['reputation_tlds'], true), '.zip and .mov are left out for reputation');
+$withEs = FreeTlds::select([
+    'es' => offer('es', 5.0, 5.0, 5.0),
+    'de' => offer('de', 5.0, 5.0, 5.0),
+], 20.0, [], ['es']);
+check($withEs['tlds'] === ['.de'] && $withEs['restricted_tlds'] === ['.es'], 'Enom extended attributes drop .es and leave .de');
+check(FreeTlds::policyBlock('de', []) === null && FreeTlds::automatic('de') === null && FreeTlds::automatic('xxx') === null && FreeTlds::policyBlock('xxx', []) !== null, '.de is not a built-in residency TLD and a sensitive TLD still is');
 check(FreeTlds::parseCap('20.00') === 20.0 && FreeTlds::parseCap('0') === null && FreeTlds::parseCap('200.01') === null, 'the cap is a USD amount from 0.01 to 200');
 check(FreeTlds::parseProductIds('4, 2, 3, 2') === [4, 2, 3] && FreeTlds::parseProductIds('2, gold') === null, 'product ids are positive numbers');
 
@@ -119,7 +151,7 @@ final class FreeDb
 
 $db = new FreeDb();
 $db->products[2] = ['id' => 2, 'title' => 'Silver', 'type' => 'hosting', 'config' => json_encode($kept, JSON_THROW_ON_ERROR)];
-$db->products[3] = ['id' => 3, 'title' => 'Gold', 'type' => 'hosting', 'config' => json_encode(['quota' => '20GB', 'free_tlds' => ['.cheap', '.de', '.edge'], 'free_domain' => 1, 'free_transfer' => 1, 'free_domain_periods' => ['1Y']], JSON_THROW_ON_ERROR)];
+$db->products[3] = ['id' => 3, 'title' => 'Gold', 'type' => 'hosting', 'config' => json_encode(['quota' => '20GB', 'free_tlds' => ['.cheap', '.de', '.edge'], 'free_domain' => '1', 'free_transfer' => '1', 'free_domain_periods' => ['1Y']], JSON_THROW_ON_ERROR)];
 $db->products[9] = ['id' => 9, 'title' => 'Domain', 'type' => 'domain', 'config' => json_encode(['tld' => '.com'], JSON_THROW_ON_ERROR)];
 $domainConfig = $db->products[9]['config'];
 
@@ -131,7 +163,7 @@ $written = FreeTlds::writeProducts($db, [2, 3], ['.cheap', '.de', '.edge']);
 check($written['ok'] === true && $written['added'] === ['.cheap', '.de', '.edge'] && $written['removed'] === ['.net', '.shop'], 'added and removed are the change from the previous lists');
 check($written['products'][0]['updated'] === true && $written['products'][1]['updated'] === false && $db->updates === 1, 'an already matching product is not written again');
 $silver = json_decode($db->products[2]['config'], true);
-check($silver['quota'] === '10GB' && $silver['free_tlds'] === ['.cheap', '.de', '.edge'] && $silver['free_domain'] === 1 && $silver['free_transfer'] === 1 && $silver['free_domain_periods'] === ['1Y'], 'only the free-domain keys change');
+check($silver['quota'] === '10GB' && $silver['free_tlds'] === ['.cheap', '.de', '.edge'] && $silver['free_domain'] === '1' && $silver['free_transfer'] === '1' && $silver['free_domain_periods'] === ['1Y'], 'only the free-domain keys change, stored as the string 1');
 
 $again = FreeTlds::writeProducts($db, [2, 3], ['.cheap', '.de', '.edge']);
 check($again['ok'] === true && $again['added'] === [] && $again['removed'] === [] && $db->updates === 1, 'a second run with the same list writes nothing');

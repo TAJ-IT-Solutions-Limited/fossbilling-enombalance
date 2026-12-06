@@ -69,6 +69,10 @@ class Admin implements \FOSSBilling\InjectionAwareInterface
             'pricing_settings' => $service->pricingSettings(),
             'free_tld_settings' => $service->freeTldSettings(),
             'free_tld_run' => $service->latestFreeTldRun(),
+            'free_tld_automatic' => [
+                'restricted' => \Box\Mod\Enombalance\FreeTlds::dotted(\Box\Mod\Enombalance\FreeTlds::RESTRICTED),
+                'reputation' => \Box\Mod\Enombalance\FreeTlds::dotted(\Box\Mod\Enombalance\FreeTlds::REPUTATION),
+            ],
         ]);
     }
 }
