@@ -53,7 +53,7 @@ The cap compares Enom's one-year reseller cost in USD (`resellerpricereg`, `rese
 
 Left out automatically, without using the admin box:
 
-- Residency, local presence, nexus or an identity number. The parents are `.us`, `.ca`, `.eu`, `.au`, `.cn`, `.jp`, `.it`, `.fr`, `.sg`, `.nz`, `.be` and `.at`. A second level follows its parent, so `.com.au` follows `.au` and `.co.uk` does not. `.de`, `.nl` and `.es` are not in this list. DENIC does not require German presence. `.nl` and `.es` stay eligible until Enom says the TLD needs extended attributes.
+- Residency, local presence, nexus or an identity number. The parents are `.us`, `.ca`, `.eu`, `.au`, `.cn`, `.jp`, `.it`, `.fr`, `.sg`, `.nz`, `.be`, `.at`, `.nl` and `.es`. A second level follows its parent, so `.com.au` follows `.au`, `.com.es` follows `.es`, and `.co.uk` does not. `.de` is not in this list. DENIC does not require German presence.
 - Reputation, fixed on 6 Dec 2026: `.zip` and `.mov` (Google Registry, 3 May 2023), plus `.top`, `.xyz`, `.click`, `.icu`, `.cfd` and `.sbs` from the Spamhaus Botnet Threat Update most-abused tables for both Jul-Dec 2024 and Jul-Dec 2025. `.com`, `.net` and `.org` are in those tables by volume and are not excluded.
 - The sensitive blocklist, IDN (`xn--`), professional `*.pro`, the `.ae` family, a minimum registration above one year, registration that Enom does not offer, a premium price row, and the admin exclusion list.
 

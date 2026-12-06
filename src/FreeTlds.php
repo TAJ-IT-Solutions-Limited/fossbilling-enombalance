@@ -25,14 +25,14 @@ final class FreeTlds
 
     /**
      * Parents that need more than a normal contact: local presence, nexus, or an identity
-     * number. Taken from the price-sync residency list on 6 Dec 2026, with .de, .nl and .es
-     * removed: DENIC no longer requires German presence, and Simon's check keeps .nl and .es
-     * eligible until Enom GetExtAttributes says otherwise. A second level inherits its parent,
-     * so .com.au follows .au and .co.uk does not follow a restricted parent.
+     * number. Taken from the price-sync residency list. .de stays off this list: DENIC does
+     * not require German presence. .nl and .es are on it: a Dutch address or a Spanish
+     * identity number is more than a normal contact. A second level inherits its parent,
+     * so .com.au follows .au, .com.es follows .es, and .co.uk does not.
      *
      * @var list<string>
      */
-    public const RESTRICTED = ['us', 'ca', 'eu', 'au', 'cn', 'jp', 'it', 'fr', 'sg', 'nz', 'be', 'at'];
+    public const RESTRICTED = ['us', 'ca', 'eu', 'au', 'cn', 'jp', 'it', 'fr', 'sg', 'nz', 'be', 'at', 'nl', 'es'];
 
     /**
      * Not fetched at runtime. Chosen 6 Dec 2026.

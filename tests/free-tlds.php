@@ -48,6 +48,8 @@ $cap = FreeTlds::select([
     'de' => offer('de', 5.0, 5.0, 5.0),
     'nl' => offer('nl', 5.0, 5.0, 5.0),
     'es' => offer('es', 5.0, 5.0, 5.0),
+    'comes' => offer('com.es', 5.0, 5.0, 5.0),
+    'com' => offer('com', 5.0, 5.0, 5.0),
     'uk' => offer('co.uk', 5.0, 5.0, 5.0),
     'net' => offer('net', 5.0, 5.0, 5.0),
     'org' => offer('org', 5.0, 5.0, 5.0),
@@ -73,22 +75,22 @@ $cap = FreeTlds::select([
     'closed' => offer('closed', 1.0, 1.0, 1.0, 99.0, ['enabled' => ['register' => false, 'renew' => true, 'transfer' => true]]),
 ], 20.0, ['shop']);
 
-$kept = ['.cheap', '.co.uk', '.de', '.edge', '.es', '.net', '.nl', '.org'];
+$kept = ['.cheap', '.co.uk', '.com', '.de', '.edge', '.net', '.org'];
 sort($kept);
-check($cap['tlds'] === $kept, 'open TLDs under the cap stay eligible, including .de .nl .es and .co.uk');
+check($cap['tlds'] === $kept, 'open TLDs under the cap stay eligible, including .com .de and .co.uk');
 check(!in_array('.retail-cheap', $cap['tlds'], true), 'a low selling price does not make a high cost eligible');
 check($cap['above_cap'] === 2 && $cap['missing_cost'] === 2, 'a cost over the cap, a missing cost and a zero cost are not free');
 check($cap['excluded'] === 3 && $cap['premium'] === 1 && $cap['min_years'] === 1 && $cap['not_offered'] === 1, 'sensitive, admin, .ae, premium, multi-year and closed TLDs are counted out');
-$examples = ['.au', '.ca', '.cn', '.com.au', '.com.cn', '.eu', '.fr', '.it', '.net.au', '.net.cn', '.org.au', '.org.cn', '.us'];
+$examples = ['.au', '.ca', '.cn', '.com.au', '.com.cn', '.com.es', '.es', '.eu', '.fr', '.it', '.net.au', '.net.cn', '.nl', '.org.au', '.org.cn', '.us'];
 foreach ($examples as $tld) {
     check(in_array($tld, $cap['restricted_tlds'], true), $tld . ' is left out for residency');
 }
 check(in_array('.zip', $cap['reputation_tlds'], true) && in_array('.mov', $cap['reputation_tlds'], true), '.zip and .mov are left out for reputation');
-$withEs = FreeTlds::select([
-    'es' => offer('es', 5.0, 5.0, 5.0),
+$withIo = FreeTlds::select([
+    'io' => offer('io', 5.0, 5.0, 5.0),
     'de' => offer('de', 5.0, 5.0, 5.0),
-], 20.0, [], ['es']);
-check($withEs['tlds'] === ['.de'] && $withEs['restricted_tlds'] === ['.es'], 'Enom extended attributes drop .es and leave .de');
+], 20.0, [], ['io']);
+check($withIo['tlds'] === ['.de'] && $withIo['restricted_tlds'] === ['.io'], 'Enom extended attributes drop .io and leave .de');
 check(FreeTlds::policyBlock('de', []) === null && FreeTlds::automatic('de') === null && FreeTlds::automatic('xxx') === null && FreeTlds::policyBlock('xxx', []) !== null, '.de is not a built-in residency TLD and a sensitive TLD still is');
 check(FreeTlds::parseCap('20.00') === 20.0 && FreeTlds::parseCap('0') === null && FreeTlds::parseCap('200.01') === null, 'the cap is a USD amount from 0.01 to 200');
 check(FreeTlds::parseProductIds('4, 2, 3, 2') === [4, 2, 3] && FreeTlds::parseProductIds('2, gold') === null, 'product ids are positive numbers');
