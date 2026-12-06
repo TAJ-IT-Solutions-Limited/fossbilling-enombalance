@@ -121,6 +121,7 @@ class Admin extends \FOSSBilling\Api\AbstractApi
             'free_tlds_products' => implode(', ', $ids),
             'free_tlds_exclude' => implode(' ', $exclude),
         ]);
+        $this->getService()->forgetFreeTlds();
 
         return true;
     }

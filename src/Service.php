@@ -355,6 +355,50 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     }
 
     /**
+     * Stored free TLDs for the public page. Does not read Enom. Cached for ten minutes.
+     *
+     * @return array{updated_at: ?string, tlds: list<string>, products: list<array<string, mixed>>}
+     */
+    public function freeTldsPublic(): array
+    {
+        $build = function (): array {
+            $settings = $this->freeTldSettings();
+            if (!$settings['enabled']) {
+                return FreeTlds::publication(false, null, []);
+            }
+            $products = [];
+            foreach ($settings['product_ids'] as $id) {
+                try {
+                    $row = $this->di['db']->getRow(
+                        'SELECT id, title, type, status, active, hidden, is_addon, config FROM product WHERE id = :id',
+                        [':id' => $id]
+                    );
+                } catch (\Throwable $e) {
+                    $row = [];
+                }
+                if (is_array($row) && $row !== []) {
+                    $products[] = $row;
+                }
+            }
+
+            return FreeTlds::publication(true, $this->lastSuccessfulFreeTldAt(), $products);
+        };
+        if (!isset($this->di['cache'])) {
+            return $build();
+        }
+        [$payload] = (new BalanceCache($this->di['cache']))->remember(FreeTlds::PUBLIC_CACHE_KEY, FreeTlds::PUBLIC_CACHE_SECONDS, $build);
+
+        return is_array($payload) ? $payload : FreeTlds::publication(false, null, []);
+    }
+
+    public function forgetFreeTlds(): void
+    {
+        if (isset($this->di['cache'])) {
+            (new BalanceCache($this->di['cache']))->forget(FreeTlds::PUBLIC_CACHE_KEY);
+        }
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function runPreview(): array
@@ -710,6 +754,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             return $summary;
         } finally {
             $store->unlock('enombalance_free_tlds');
+            $this->forgetFreeTlds();
         }
     }
 
@@ -744,6 +789,31 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         $needsCost = static fn (string $tld): bool => FreeTlds::policyBlock($tld, $exclude) === null;
 
         return (new PriceSource(200))->read($adapter, $needsCost);
+    }
+
+    private function lastSuccessfulFreeTldAt(): ?string
+    {
+        try {
+            $rows = $this->di['db']->getAll(
+                'SELECT summary, created_at FROM `' . PriceStore::RUN_TABLE . '` WHERE source = :source ORDER BY id DESC LIMIT 20',
+                [':source' => 'free_tlds']
+            );
+        } catch (\Throwable $e) {
+            return null;
+        }
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $summary = json_decode((string) ($row['summary'] ?? ''), true);
+            if (is_array($summary) && !empty($summary['ok']) && empty($summary['error'])) {
+                $at = trim((string) ($row['created_at'] ?? ''));
+
+                return $at !== '' ? $at : null;
+            }
+        }
+
+        return null;
     }
 
     private function forgetCatalog(): void

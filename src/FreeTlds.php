@@ -14,6 +14,10 @@ namespace Box\Mod\Enombalance;
 
 final class FreeTlds
 {
+    public const PUBLIC_CACHE_KEY = 'enombalance_free_tlds';
+
+    public const PUBLIC_CACHE_SECONDS = 600;
+
     public const DEFAULT_CAP = 20.0;
 
     /** @var list<int> */
@@ -162,6 +166,105 @@ final class FreeTlds
         }
 
         return $ids;
+    }
+
+    /**
+     * Public payload. Cost, cap, prices, exclusion lists and Enom are not included.
+     * An off switch or a run that never succeeded is an empty list, not an error.
+     *
+     * @param list<array<string, mixed>> $products
+     * @return array{updated_at: ?string, tlds: list<string>, products: list<array{id: int, title: string, free_tlds: list<string>, free_transfer: bool, period: string}>}
+     */
+    public static function publication(bool $enabled, ?string $ranAt, array $products): array
+    {
+        $empty = ['updated_at' => null, 'tlds' => [], 'products' => []];
+        if (!$enabled) {
+            return $empty;
+        }
+        $updated = self::utc($ranAt);
+        if ($updated === null) {
+            return $empty;
+        }
+        $union = [];
+        $listed = [];
+        foreach ($products as $product) {
+            if (!is_array($product) || !self::isPublicProduct($product)) {
+                continue;
+            }
+            $config = self::decodeConfig($product['config'] ?? null);
+            if ($config === null) {
+                continue;
+            }
+            $tlds = self::normalizeList($config['free_tlds'] ?? []);
+            foreach ($tlds as $tld) {
+                $union[$tld] = true;
+            }
+            $listed[] = [
+                'id' => (int) $product['id'],
+                'title' => (string) ($product['title'] ?? ''),
+                'free_tlds' => $tlds,
+                'free_transfer' => self::flagOn($config['free_transfer'] ?? false),
+                'period' => self::period($config['free_domain_periods'] ?? null),
+            ];
+        }
+        $names = array_keys($union);
+        sort($names);
+
+        return ['updated_at' => $updated, 'tlds' => $names, 'products' => $listed];
+    }
+
+    public static function utc(?string $value): ?string
+    {
+        if ($value === null || trim($value) === '') {
+            return null;
+        }
+        try {
+            $parsed = new \DateTimeImmutable($value);
+
+            return $parsed->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
+        } catch (\Exception $e) {
+            return null;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $product
+     */
+    private static function isPublicProduct(array $product): bool
+    {
+        if (strtolower(trim((string) ($product['type'] ?? ''))) !== 'hosting') {
+            return false;
+        }
+        if (strtolower(trim((string) ($product['status'] ?? ''))) !== 'enabled') {
+            return false;
+        }
+        if (empty($product['active'])) {
+            return false;
+        }
+        if (!empty($product['hidden'])) {
+            return false;
+        }
+        if (!empty($product['is_addon'])) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static function period(mixed $raw): string
+    {
+        if (is_array($raw) && in_array('1Y', $raw, true)) {
+            return '1Y';
+        }
+        if (is_array($raw)) {
+            foreach ($raw as $item) {
+                if (is_string($item) && trim($item) !== '') {
+                    return trim($item);
+                }
+            }
+        }
+
+        return '1Y';
     }
 
     /**

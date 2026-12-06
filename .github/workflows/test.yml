@@ -33,6 +33,7 @@ jobs:
         run: php tests/twig-filters.php
       - run: php tests/pricing.php
       - run: php tests/free-tlds.php
+      - run: php tests/free-tlds-public.php
       - name: Install the locked test dependencies
         run: |
           composer validate --strict

@@ -143,6 +143,47 @@ $db->products[4] = ['id' => 4, 'title' => 'Platinum', 'type' => 'hosting', 'conf
 $bad = FreeTlds::writeProducts($db, [4], ['.cheap']);
 check($bad['ok'] === false && str_contains($bad['error'], 'not a JSON object') && $db->products[4]['config'] === '[]', 'a JSON array config is refused');
 
+function hostingProduct(int $id, string $title, array $tlds, string $status = 'enabled', string $type = 'hosting', int $active = 1, int $hidden = 0): array
+{
+    return [
+        'id' => $id,
+        'title' => $title,
+        'type' => $type,
+        'status' => $status,
+        'active' => $active,
+        'hidden' => $hidden,
+        'is_addon' => 0,
+        'config' => json_encode([
+            'quota' => '10GB',
+            'free_tlds' => $tlds,
+            'free_domain' => '1',
+            'free_transfer' => '1',
+            'free_domain_periods' => ['1Y'],
+        ], JSON_THROW_ON_ERROR),
+    ];
+}
+
+$ranAt = '2026-12-06 16:00:00';
+$public = FreeTlds::publication(true, $ranAt, [
+    hostingProduct(2, 'Silver', ['.net', '.com']),
+    hostingProduct(3, 'Gold', ['.org', '.com']),
+    hostingProduct(4, 'Platinum plan', ['.net']),
+    hostingProduct(1, 'Domains registration and transfer', ['.com'], 'enabled', 'domain'),
+    hostingProduct(8, 'Old Silver', ['.com'], 'disabled'),
+    hostingProduct(7, 'Hidden', ['.com'], 'enabled', 'hosting', 1, 1),
+]);
+check($public['updated_at'] === FreeTlds::utc($ranAt) && str_ends_with((string) $public['updated_at'], 'Z'), 'updated_at is UTC ISO 8601');
+check($public['tlds'] === ['.com', '.net', '.org'], 'tlds is the sorted union with a leading dot');
+check(count($public['products']) === 3 && $public['products'][0]['title'] === 'Silver' && $public['products'][0]['free_transfer'] === true && $public['products'][0]['period'] === '1Y', 'three enabled hosting products are listed');
+check($public['products'][0]['free_tlds'] === ['.com', '.net'], 'each product list is normalised and sorted');
+$off = FreeTlds::publication(false, $ranAt, [hostingProduct(2, 'Silver', ['.com'])]);
+$never = FreeTlds::publication(true, null, [hostingProduct(2, 'Silver', ['.com'])]);
+check($off === ['updated_at' => null, 'tlds' => [], 'products' => []] && $never === $off, 'the switch off, or no successful run, is an empty list');
+$encoded = json_encode($public, JSON_THROW_ON_ERROR);
+$forbidden = ['cost', 'cap', 'price', 'register', 'renew', 'exclude', 'reason', 'enom', 'premium', 'reseller'];
+$leaked = array_filter($forbidden, static fn (string $word): bool => preg_match('/"' . $word . '"/i', $encoded) === 1);
+check($leaked === [], 'the public JSON has no cost, cap, price or Enom keys: ' . implode(', ', $leaked));
+
 if ($failed > 0) {
     fwrite(STDERR, "$failed failed\n");
     exit(1);

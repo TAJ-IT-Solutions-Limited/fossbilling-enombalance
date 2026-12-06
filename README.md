@@ -57,6 +57,24 @@ The result replaces `config.free_tlds` on the selected hosting products. The def
 
 The recalculation runs after a manual Apply and after the daily price cron when the switch is on, and from **Recalculate free TLDs**. It reads Enom again. It does not send a write command to Enom.
 
+### Public endpoint
+
+`GET` or `POST /api/guest/enombalance/free_tlds` needs no login. On this install that is `https://my.tajhost.com/api/guest/enombalance/free_tlds`.
+
+```json
+{"result": {
+  "updated_at": "2026-12-06T12:00:00Z",
+  "tlds": [".com", ".net", ".org"],
+  "products": [
+    {"id": 2, "title": "Silver", "free_tlds": [".com", ".net"], "free_transfer": true, "period": "1Y"}
+  ]
+}, "error": null}
+```
+
+`tlds` is the union of the selected products' stored `config.free_tlds`, sorted, lowercase, with the leading dot. `updated_at` is the last successful run in UTC, or null. Only enabled, active hosting products from the module's selection are listed. A disabled, hidden, addon, or non-hosting product is left out. The switch off, or no successful run, returns empty `tlds` and `products` and `updated_at` null. That is not an error. The response has no cost, cap, selling price, exclusion list, or Enom data.
+
+The reply is cached for 10 minutes in the FOSSBilling cache and dropped after a recalculation and when these settings are saved. FOSSBilling's guest API uses the `api_guest` rate limit: a token bucket of 100 requests per 60 seconds per IP, unless `rate_limiter.policies.api_guest` overrides it. The guest API sets no `Access-Control-Allow-Origin` header. A page on tajhost.com should request this from its own server.
+
 ## Catalog API
 
 `GET /api/guest/enombalance/catalog` returns the active TLDs that can be registered, from every registrar, at the FOSSBilling prices. It leaves out cost, registrar and blocklisted TLDs. The catalog covers every registrar by design: it lists what FOSSBilling sells, not only the Enom TLDs that the price sync manages. The result is cached for 10 minutes and the core `api_guest` rate limit applies.
