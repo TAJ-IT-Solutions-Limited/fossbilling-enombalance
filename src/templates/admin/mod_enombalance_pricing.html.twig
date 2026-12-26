@@ -6,7 +6,7 @@
 <div class="card mb-3" lang="en">
     <div class="card-header"><h3 class="card-title">Enom price sync</h3></div>
     <div class="card-body">
-        <p class="text-muted">Prices come from the retail prices set in the Enom reseller panel under Account Settings, Domain Pricing: one year each for register, renew and transfer. Cost is used only for the safety checks. Only TLDs whose registrar is Enom are changed. The .ae family is never touched.</p>
+        <p class="text-muted">Prices come from the retail prices set in the Enom reseller panel under Account Settings, Domain Pricing: one year each for register, renew and transfer. Cost and card-fee break-even are used for safety checks and the margin table below. Only TLDs whose registrar is Enom are changed. The .ae family is never touched.</p>
         <a class="btn btn-primary" href="{{ 'enombalance/pricing'|url }}?preview=1">Preview sync</a>
         <a class="btn btn-link" href="{{ 'extension/settings/enombalance'|url }}">Balance settings</a>
     </div>
@@ -72,6 +72,92 @@
     {% endif %}
 {% endif %}
 
+{% if margin_check is defined %}
+<div class="card mb-3" lang="en" id="enom-margin-check">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <h3 class="card-title mb-0">Margin check</h3>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="enom-margin-csv"{% if not margin_check.ok %} disabled{% endif %}>Download CSV</button>
+    </div>
+    <div class="card-body">
+        {% if not margin_check.ok %}
+        <div class="alert alert-warning" role="alert">{{ margin_check.error }}</div>
+        {% else %}
+        <p class="text-muted">Active Enom TLDs in FOSSBilling. Selling prices in {{ margin_check.currency.code }} (USD equivalents shown). Rows selling below break-even are listed first. Read-only.</p>
+        <p>OK {{ margin_check.summary.ok }} · Below break-even {{ margin_check.summary.below }} · No Enom cost {{ margin_check.summary.no_cost }}</p>
+        <div class="table-responsive">
+            <table class="table table-sm" id="enom-margin-table">
+                <thead>
+                    <tr>
+                        <th>TLD</th>
+                        <th>Status</th>
+                        <th>Register sell</th>
+                        <th>Register cost</th>
+                        <th>Register break-even</th>
+                        <th>Renew sell</th>
+                        <th>Renew cost</th>
+                        <th>Renew break-even</th>
+                        <th>Transfer sell</th>
+                        <th>Transfer cost</th>
+                        <th>Transfer break-even</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for row in margin_check.rows %}
+                    <tr class="{% if row.status == 'below' %}table-warning{% endif %}">
+                        <td>.{{ row.tld }}</td>
+                        <td>{{ row.status }}</td>
+                        {% for field in ['register', 'renew', 'transfer'] %}
+                        <td>{{ row.fields[field].sell|number_format(2, '.', '') }}{% if margin_check.currency.code != 'USD' %} ({{ row.fields[field].sell_usd|number_format(2, '.', '') }} USD){% endif %}</td>
+                        <td>{% if row.fields[field].cost is null %}—{% else %}{{ row.fields[field].cost|number_format(2, '.', '') }}{% endif %}</td>
+                        <td>{% if row.fields[field].break_even is null %}—{% else %}{{ row.fields[field].break_even|number_format(2, '.', '') }}{% endif %}</td>
+                        {% endfor %}
+                    </tr>
+                {% else %}
+                    <tr><td colspan="11">No active Enom TLDs.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <script type="application/json" id="enom-margin-json">{{ margin_check|json_encode|raw }}</script>
+        <script>
+        (function () {
+            var btn = document.getElementById('enom-margin-csv');
+            var el = document.getElementById('enom-margin-json');
+            if (!btn || !el) return;
+            btn.addEventListener('click', function () {
+                var data = JSON.parse(el.textContent || '{}');
+                if (!data.rows) return;
+                var lines = ['tld,status,register_sell_usd,register_cost_usd,register_break_even,renew_sell_usd,renew_cost_usd,renew_break_even,transfer_sell_usd,transfer_cost_usd,transfer_break_even'];
+                data.rows.forEach(function (row) {
+                    var f = row.fields;
+                    lines.push([
+                        row.tld,
+                        row.status,
+                        f.register.sell_usd,
+                        f.register.cost === null ? '' : f.register.cost,
+                        f.register.break_even === null ? '' : f.register.break_even,
+                        f.renew.sell_usd,
+                        f.renew.cost === null ? '' : f.renew.cost,
+                        f.renew.break_even === null ? '' : f.renew.break_even,
+                        f.transfer.sell_usd,
+                        f.transfer.cost === null ? '' : f.transfer.cost,
+                        f.transfer.break_even === null ? '' : f.transfer.break_even,
+                    ].join(','));
+                });
+                var blob = new Blob([lines.join('\n')], {type: 'text/csv'});
+                var a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = 'enombalance-margin-check.csv';
+                a.click();
+                URL.revokeObjectURL(a.href);
+            });
+        })();
+        </script>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
+
 <div class="card mb-3" lang="en">
     <div class="card-header"><h3 class="card-title">Price sync settings</h3></div>
     <div class="card-body">
@@ -84,6 +170,17 @@
             <label for="blocklist_extra">Extra blocklist</label>
             <textarea id="blocklist_extra" class="form-control" name="blocklist_extra" rows="3">{{ pricing_settings.blocklist_extra }}</textarea>
             <p class="text-muted">TLDs separated by spaces or commas. This list adds to the built-in blocklist; it cannot remove from it.</p>
+            <div class="row mt-3">
+                <div class="col-md-4">
+                    <label for="card_fee_fixed_usd">Card fee fixed (USD)</label>
+                    <input class="form-control" id="card_fee_fixed_usd" name="card_fee_fixed_usd" value="{{ pricing_settings.card_fee_fixed_usd }}" inputmode="decimal">
+                </div>
+                <div class="col-md-4">
+                    <label for="card_fee_percent">Card fee percent</label>
+                    <input class="form-control" id="card_fee_percent" name="card_fee_percent" value="{{ pricing_settings.card_fee_percent }}" inputmode="decimal">
+                </div>
+            </div>
+            <p class="text-muted">Used for domain and SSL break-even checks. Default 0.36 USD and 3.95%.</p>
             <button class="btn btn-primary" type="submit">Save</button>
         </form>
     </div>

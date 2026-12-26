@@ -102,7 +102,7 @@ namespace Pimple {
 }
 
 namespace {
-foreach (['FreeTlds', 'Service', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'ChangedSincePreview', 'PriceCatalog', 'Api/Admin', 'Api/Guest'] as $file) {
+foreach (['CardFeeBreakEven', 'PricingMarginCheck', 'FreeTlds', 'Service', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'ChangedSincePreview', 'PriceCatalog', 'Api/Admin', 'Api/Guest'] as $file) {
     require dirname(__DIR__) . '/src/' . $file . '.php';
 }
 
@@ -552,7 +552,7 @@ check($db->tlds === $tldsBefore && $domain->created === [] && $domain->updated =
 check($db->audit === [] && $db->runs === [] && $db->schemaCalls === 0, 'the preview writes no audit, run or table');
 check(previewRow($preview, 'com')['status'] === 'confirm', 'a change above 30% needs a confirm');
 check(previewRow($preview, 'net')['status'] === 'ready', 'a change within 30% is ready');
-check(previewRow($preview, 'org')['status'] === 'blocked', 'retail below cost is blocked');
+check(previewRow($preview, 'org')['status'] === 'blocked', 'retail below break-even is blocked');
 check(previewRow($preview, 'casino')['action'] === 'report', 'an active blocklisted TLD is reported');
 check(previewRow($preview, 'old')['action'] === 'disable' && previewRow($preview, 'old')['status'] === 'confirm', 'a TLD Enom dropped is proposed for disable with a confirm');
 check(previewRow($preview, 'shop')['action'] === 'add' && previewRow($preview, 'shop')['status'] === 'ready', 'a new Enom TLD is a ready add');

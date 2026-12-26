@@ -80,12 +80,34 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $this->checkPermissions('enombalance', 'manage_settings');
         $this->requireCsrf();
         $extra = \Box\Mod\Enombalance\PriceRules::parseExtra((string) ($data['blocklist_extra'] ?? ''));
+        $fixed = \Box\Mod\Enombalance\CardFeeBreakEven::parseFixed($data['card_fee_fixed_usd'] ?? null);
+        $percent = \Box\Mod\Enombalance\CardFeeBreakEven::parsePercent($data['card_fee_percent'] ?? null);
+        if ($fixed === null) {
+            throw new \FOSSBilling\InformationException('Card fee fixed amount must be from 0 to 5 USD');
+        }
+        if ($percent === null) {
+            throw new \FOSSBilling\InformationException('Card fee percent must be from 0 to 15');
+        }
         $this->saveConfig([
             'pricing_auto_apply' => !empty($data['auto_apply']) ? '1' : '0',
             'pricing_blocklist_extra' => implode(' ', $extra),
+            'card_fee_fixed_usd' => number_format($fixed, 2, '.', ''),
+            'card_fee_percent' => number_format($percent, 2, '.', ''),
         ]);
 
         return true;
+    }
+
+    /**
+     * Read-only: active Enom TLD selling prices vs cost and break-even.
+     *
+     * @return array<string, mixed>
+     */
+    public function pricing_margin_check(): array
+    {
+        $this->checkPermissions('enombalance', 'manage');
+
+        return $this->getService()->pricingMarginCheck();
     }
 
     /**

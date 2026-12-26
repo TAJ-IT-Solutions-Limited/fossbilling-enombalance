@@ -46,10 +46,9 @@ namespace Pimple {
 }
 
 namespace {
-require dirname(__DIR__) . '/src/Service.php';
-require dirname(__DIR__) . '/src/EnomBalanceSource.php';
-require dirname(__DIR__) . '/src/BalanceCache.php';
-require dirname(__DIR__) . '/src/BalanceCard.php';
+foreach (['CardFeeBreakEven', 'PricingMarginCheck', 'FreeTlds', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'ChangedSincePreview', 'PriceCatalog', 'Service'] as $file) {
+    require dirname(__DIR__) . '/src/' . $file . '.php';
+}
 require dirname(__DIR__) . '/src/BalanceGuard.php';
 require __DIR__ . '/FakeMysql.php';
 

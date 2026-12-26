@@ -187,16 +187,35 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     }
 
     /**
-     * @return array{auto_apply: bool, blocklist_extra: string}
+     * @return array{auto_apply: bool, blocklist_extra: string, card_fee_fixed_usd: string, card_fee_percent: string}
      */
     public function pricingSettings(): array
     {
         $config = $this->di['mod_config']('enombalance') ?: [];
+        $fees = $this->cardFeeSettings($config);
 
         return [
             'auto_apply' => !empty($config['pricing_auto_apply']),
             'blocklist_extra' => implode(' ', PriceRules::parseExtra((string) ($config['pricing_blocklist_extra'] ?? ''))),
+            'card_fee_fixed_usd' => number_format($fees['fixed'], 2, '.', ''),
+            'card_fee_percent' => number_format($fees['percent'], 2, '.', ''),
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     * @return array{fixed: float, percent: float}
+     */
+    public function cardFeeSettings(?array $config = null): array
+    {
+        $config ??= $this->di['mod_config']('enombalance') ?: [];
+        $fixed = CardFeeBreakEven::parseFixed($config['card_fee_fixed_usd'] ?? null);
+        $percent = CardFeeBreakEven::parsePercent($config['card_fee_percent'] ?? null);
+        if ($fixed === null || $percent === null) {
+            return CardFeeBreakEven::defaults();
+        }
+
+        return ['fixed' => $fixed, 'percent' => $percent];
     }
 
     /**
@@ -245,6 +264,16 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         $this->assertPricingManage();
 
         return $this->runPreview();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function pricingMarginCheck(): array
+    {
+        $this->assertPricingManage();
+
+        return $this->runMarginCheck();
     }
 
     /**
@@ -309,7 +338,13 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
                 if (!empty($preview['ok'])) {
                     $this->markFreeTldsAfterSync();
                 }
+                $margin = $this->runMarginCheck();
+                $belowActive = !empty($margin['ok']) ? (int) ($margin['summary']['below'] ?? 0) : 0;
+                if ($belowActive > 0) {
+                    $this->notifyPricingMargin($belowActive);
+                }
                 $summary = !empty($preview['ok']) ? $preview['summary'] : ['error' => $preview['error'] ?? 'Could not read Enom prices'];
+                $summary['below_margin_active'] = $belowActive;
                 $store->run('cron', ['auto_apply' => $autoApply, 'summary' => $summary, 'result' => $result], $this->now());
                 $this->log('info', 'Enom price sync from cron: ' . json_encode(['auto_apply' => $autoApply, 'summary' => $summary, 'result' => $result]));
             } finally {
@@ -437,9 +472,80 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
             return ['ok' => false, 'error' => (string) ($read['error'] ?? 'Could not read Enom prices')];
         }
 
-        $diff = PriceDiff::build($read['rows'], $billing, $currency, $extra, (int) $registrar->id);
+        $fees = $this->cardFeeSettings();
+        $diff = PriceDiff::build($read['rows'], $billing, $currency, $extra, (int) $registrar->id, $fees);
 
         return ['ok' => true, 'generated_at' => $this->now(), 'registrar_id' => (int) $registrar->id, 'cost_lookups' => $read['cost_lookups'] ?? 0] + $diff;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function runMarginCheck(): array
+    {
+        try {
+            $registrar = $this->di['db']->findOne('TldRegistrar', 'registrar = ?', ['Enom']);
+        } catch (\Throwable $e) {
+            $registrar = null;
+        }
+        if (!is_object($registrar)) {
+            return ['ok' => false, 'error' => 'The Enom registrar is not configured in FOSSBilling'];
+        }
+        try {
+            $currency = $this->pricingCurrency();
+        } catch (\FOSSBilling\InformationException $e) {
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+        try {
+            $adapter = $this->di['mod_service']('servicedomain')->registrarGetRegistrarAdapter($registrar);
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'error' => 'Could not load the Enom registrar'];
+        }
+
+        $billing = $this->billingTlds((int) $registrar->id);
+        $needsCost = static function (string $tld) use ($billing, $registrar): bool {
+            foreach ($billing as $row) {
+                if (!$row['active'] || !$row['enom']) {
+                    continue;
+                }
+                if (PriceRules::normalize((string) $row['tld']) === $tld) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+        $read = (new PriceSource())->read($adapter, $needsCost);
+        if (empty($read['ok'])) {
+            return ['ok' => false, 'error' => (string) ($read['error'] ?? 'Could not read Enom prices')];
+        }
+        $built = PricingMarginCheck::build($billing, $read['rows'], $currency, $this->cardFeeSettings());
+
+        return ['ok' => true, 'generated_at' => $this->now(), 'currency' => $currency, 'cost_lookups' => $read['cost_lookups'] ?? 0] + $built;
+    }
+
+    private function notifyPricingMargin(int $belowCount): void
+    {
+        try {
+            $system = $this->di['mod_service']('system');
+            $company = is_object($system) && method_exists($system, 'getParamValue')
+                ? (string) $system->getParamValue('company_email')
+                : '';
+            $cron = $this->di['db']->findOne('Admin', 'system_name = ?', ['cron']);
+            $cronEmail = is_object($cron) ? (string) ($cron->email ?? '') : '';
+            $to = self::alertRecipient($company, $cronEmail);
+            if ($to === null) {
+                return;
+            }
+            $subject = 'Enom domain prices below break-even (' . $belowCount . ' active TLDs)';
+            $body = "The daily Enom price sync found {$belowCount} active Enom TLD(s) selling below card-fee break-even.\r\n\r\n"
+                . "Open Enom Tools → Price sync → Margin check in the admin area.\r\n";
+            if ($this->di['mod_service']('email')->sendMail($to, $to, $subject, $body) === false) {
+                $this->log('warning', 'Enom pricing margin alert was not sent');
+            }
+        } catch (\Throwable $e) {
+            $this->log('warning', 'Enom pricing margin alert was not sent');
+        }
     }
 
     /**

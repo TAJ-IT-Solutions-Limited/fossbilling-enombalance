@@ -65,6 +65,7 @@ class Admin implements \FOSSBilling\InjectionAwareInterface
 
         return $app->render('mod_enombalance_pricing', [
             'preview' => $preview,
+            'margin_check' => $service->pricingMarginCheck(),
             'audit' => $service->pricingAudit(),
             'pricing_settings' => $service->pricingSettings(),
             'free_tld_settings' => $service->freeTldSettings(),

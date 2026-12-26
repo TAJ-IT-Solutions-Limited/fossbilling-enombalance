@@ -50,11 +50,23 @@ Safety rules:
 
 - Only TLDs whose FOSSBilling registrar is Enom are changed. The `.ae` family is never changed.
 - An empty or zero Enom retail price skips the TLD. The sync never falls back to the cost or to 0.
-- A retail price below the Enom cost, or an unknown cost, blocks the row.
+- A retail price below card-fee break-even, or an unknown cost, blocks the row (see **Break-even**).
 - A change of more than 30%, or an old price of 0, needs a confirm. A first-time add is exempt.
 - A TLD that Enom no longer offers is proposed for disable, with a confirm.
 - A built-in blocklist (adult, gambling, regulated, political or religious, residency and verification TLDs, `*.pro`, IDN `xn--`, and any TLD costing more than 200 USD at Enom) is never added. You can add more TLDs to it in the settings.
 - Enom prices are USD. If your default currency is not USD, prices are converted with the FOSSBilling USD rate shown in the preview. Without a USD rate the sync refuses.
+
+## Break-even
+
+Domain price sync and the SSL price sync (in Tajhost billing) share one card-fee formula:
+
+`break_even_usd = ceil_cents((cost + fixed) / (1 − percent/100))`
+
+Defaults: **0.36 USD** fixed fee and **3.95%** percentage (same as the legacy SSL rule `(cost + 0.36) / (1 − 0.0395)` with break-even rounded up to the next cent). You can change both on the price sync settings page (fixed 0–5 USD, percent 0–15).
+
+- **Preview / Apply:** register, renew and transfer are checked separately. A row is blocked when Enom retail for that field is below break-even, or when the cost is unknown.
+- **Margin check:** on the price sync page, every **active** Enom TLD in FOSSBilling is compared to Enom cost and break-even (FOSSBilling selling prices, not only rows that would change). Status is `ok`, `below`, or `no_cost`. The `.ae` family is excluded. CSV download is available. The daily cron logs how many active TLDs are below break-even; when that count is greater than zero, one staff email is sent for that cron run.
+- **Free domain TLDs** still use Enom **cost** only for the cap, not break-even.
 
 ## Free domain TLDs (optional)
 
