@@ -209,11 +209,11 @@ final class PricingTest extends TestCase
         self::assertSame(['Enom retail transfer price is empty or zero'], $net['reasons']);
     }
 
-    public function testRetailBelowCostIsBlockedForUpdateAndAdd(): void
+    public function testRetailBelowBreakEvenIsBlockedForUpdateAndAdd(): void
     {
         $diff = PriceDiff::build(
             [
-                'org' => self::offer('org', ['register' => 12.0, 'renew' => 7.0, 'transfer' => 12.0], ['register' => 8.0, 'renew' => 8.0, 'transfer' => 8.0]),
+                'org' => self::offer('org', ['register' => 12.0, 'renew' => 8.5, 'transfer' => 12.0], ['register' => 8.0, 'renew' => 8.0, 'transfer' => 8.0]),
                 'shop' => self::offer('shop', ['register' => 30.0, 'renew' => 30.0, 'transfer' => 19.0], ['register' => 20.0, 'renew' => 20.0, 'transfer' => 20.0]),
             ],
             [self::billing(3, '.org', 10.0, 10.0, 10.0)],
@@ -221,10 +221,10 @@ final class PricingTest extends TestCase
         );
         $org = self::rowFor($diff, 'org');
         self::assertSame(PriceDiff::BLOCKED, $org['status']);
-        self::assertSame(['Retail renew is below cost (7.00 < 8.00 USD)'], $org['reasons']);
+        self::assertSame(['Below break-even: renew 8.50 < 8.71 (cost 8.00)'], $org['reasons']);
         $shop = self::rowFor($diff, 'shop');
         self::assertSame(PriceDiff::BLOCKED, $shop['status']);
-        self::assertSame(['Retail transfer is below cost (19.00 < 20.00 USD)'], $shop['reasons']);
+        self::assertSame(['Below break-even: transfer 19.00 < 21.20 (cost 20.00)'], $shop['reasons']);
     }
 
     public function testAnUnknownCostIsBlocked(): void

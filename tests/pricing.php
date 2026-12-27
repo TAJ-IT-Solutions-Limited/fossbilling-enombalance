@@ -102,7 +102,7 @@ namespace Pimple {
 }
 
 namespace {
-foreach (['FreeTlds', 'Service', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'ChangedSincePreview', 'PriceCatalog', 'Api/Admin', 'Api/Guest'] as $file) {
+foreach (['CardFeeBreakEven', 'PricingMarginCheck', 'FreeTlds', 'Service', 'EnomBalanceSource', 'BalanceCache', 'BalanceCard', 'RefreshLock', 'PriceRules', 'PriceSource', 'PriceDiff', 'PriceStore', 'ChangedSincePreview', 'PriceCatalog', 'Api/Admin', 'Api/Guest'] as $file) {
     require dirname(__DIR__) . '/src/' . $file . '.php';
 }
 
@@ -552,7 +552,7 @@ check($db->tlds === $tldsBefore && $domain->created === [] && $domain->updated =
 check($db->audit === [] && $db->runs === [] && $db->schemaCalls === 0, 'the preview writes no audit, run or table');
 check(previewRow($preview, 'com')['status'] === 'confirm', 'a change above 30% needs a confirm');
 check(previewRow($preview, 'net')['status'] === 'ready', 'a change within 30% is ready');
-check(previewRow($preview, 'org')['status'] === 'blocked', 'retail below cost is blocked');
+check(previewRow($preview, 'org')['status'] === 'blocked', 'retail below break-even is blocked');
 check(previewRow($preview, 'casino')['action'] === 'report', 'an active blocklisted TLD is reported');
 check(previewRow($preview, 'old')['action'] === 'disable' && previewRow($preview, 'old')['status'] === 'confirm', 'a TLD Enom dropped is proposed for disable with a confirm');
 check(previewRow($preview, 'shop')['action'] === 'add' && previewRow($preview, 'shop')['status'] === 'ready', 'a new Enom TLD is a ready add');
@@ -787,7 +787,32 @@ check($result['applied'] === 3 && $result['held'] === 1, 'apply with the session
 check(array_unique(array_column($dbApi->audit, ':admin')) === [42], 'the API passes the admin id');
 $diApi['request'] = $request([], ['X-CSRF-TOKEN' => 'session-token']);
 check($api->pricing_update_settings(['auto_apply' => '1', 'blocklist_extra' => 'Shop bad!x']) === true, 'settings save with the CSRF header');
-check($saved === ['low_balance_threshold' => '25', 'pricing_auto_apply' => '1', 'pricing_blocklist_extra' => 'shop', 'ext' => 'mod_enombalance'], 'pricing settings keep the balance threshold');
+check($saved === ['low_balance_threshold' => '25', 'pricing_auto_apply' => '1', 'pricing_blocklist_extra' => 'shop', 'card_fee_fixed_usd' => '0.36', 'card_fee_percent' => '3.95', 'ext' => 'mod_enombalance'], 'pricing settings keep the balance threshold and default card fees');
+check(throws(static fn () => $api->pricing_update_settings(['card_fee_fixed_usd' => '5.01']), 'Card fee fixed amount must be from 0 to 5 USD'), 'fixed card fee above 5 is refused');
+check(throws(static fn () => $api->pricing_update_settings(['card_fee_percent' => '-1']), 'Card fee percent must be from 0 to 15'), 'negative card fee percent is refused');
+check(throws(static fn () => $api->pricing_update_settings(['card_fee_percent' => 'abc']), 'Card fee percent must be from 0 to 15'), 'non-numeric card fee percent is refused');
+
+$defaults = $api->free_tlds_settings();
+check(!$defaults['enabled'] && $defaults['product_ids'] === [] && $defaults['product_ids_text'] === '', 'a fresh install has no selected hosting products');
+$before = $saved;
+foreach ([[], ['product_ids' => ''], ['product_ids' => '   ']] as $input) {
+    check(throws(static fn () => $api->free_tlds_update_settings(['enabled' => '1'] + $input), 'Enter at least one hosting product ID'), 'enabling free TLDs requires explicit hosting product IDs');
+}
+check(throws(static fn () => $api->free_tlds_update_settings(['enabled' => '1', 'product_ids' => '7, bad']), 'positive whole numbers'), 'invalid product IDs are refused');
+check($saved === $before, 'refused product selections leave the configuration untouched');
+check($api->free_tlds_update_settings(['product_ids' => '']) && $saved['free_tlds_enabled'] === '0' && $saved['free_tlds_products'] === '', 'an empty selection can be saved while off');
+check($api->free_tlds_update_settings(['enabled' => '1', 'product_ids' => '17, 42']) && $saved['free_tlds_enabled'] === '1' && $saved['free_tlds_products'] === '17, 42', 'explicit product IDs enable free TLDs');
+
+$diApi['mod_config'] = static fn (string $module): array => ['free_tlds_products' => '17,42', 'free_tlds_enabled' => '1'];
+$existing = $api->free_tlds_settings();
+check($existing['enabled'] && $existing['product_ids'] === [17, 42], 'an existing install reads its saved IDs');
+check($api->pricing_update_settings([]) && $saved['free_tlds_products'] === '17,42', 'saving price settings preserves the original free_tlds_products value');
+check($api->free_tlds_update_settings(['enabled' => '0']) && $saved['free_tlds_products'] === '17,42', 'disabling without submitting IDs preserves the original selection');
+foreach (['', '7, bad'] as $invalid) {
+    $diApi['mod_config'] = static fn (string $module): array => ['free_tlds_enabled' => '1', 'free_tlds_products' => $invalid];
+    check(!$api->free_tlds_settings()['enabled'] && !empty($svcApi->recalculateFreeTlds(false)['skipped']), 'an old enabled flag without valid IDs cannot trigger recalculation');
+}
+
 $diApi['request'] = $request([], [], (string) json_encode(['CSRFToken' => 'nope']));
 check(throws(static fn () => $api->pricing_update_settings(['auto_apply' => '1']), 'CSRF token invalid', 403), 'settings without a valid CSRF token are refused');
 $diApi['mod_service']('staff')->allow = false;

@@ -52,19 +52,26 @@ class Admin implements \FOSSBilling\InjectionAwareInterface
     }
 
     /**
-     * The preview runs only when the admin asks for it, because it reads every Enom price.
+     * The preview and the margin check run only when the admin asks for them, because they read every Enom price.
+     * Both come from one Enom read.
      */
     public function get_pricing(\Box_App $app): string
     {
         $this->di['is_admin_logged'];
         $service = $this->di['mod_service']('enombalance');
         $preview = null;
-        if ($this->di['request']->query->get('preview') === '1') {
-            $preview = $service->pricingPreview();
+        $margin = null;
+        $query = $this->di['request']->query;
+        if ($query->get('preview') === '1') {
+            $preview = $service->pricingPreviewWithMargin();
+            $margin = !empty($preview['ok']) ? $preview['margin'] : ['ok' => false, 'error' => (string) ($preview['error'] ?? 'Could not read Enom prices')];
+        } elseif ($query->get('margin') === '1') {
+            $margin = $service->pricingMarginCheck();
         }
 
         return $app->render('mod_enombalance_pricing', [
             'preview' => $preview,
+            'margin_check' => $margin,
             'audit' => $service->pricingAudit(),
             'pricing_settings' => $service->pricingSettings(),
             'free_tld_settings' => $service->freeTldSettings(),

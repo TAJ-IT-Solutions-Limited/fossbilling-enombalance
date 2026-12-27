@@ -50,15 +50,28 @@ Safety rules:
 
 - Only TLDs whose FOSSBilling registrar is Enom are changed. The `.ae` family is never changed.
 - An empty or zero Enom retail price skips the TLD. The sync never falls back to the cost or to 0.
-- A retail price below the Enom cost, or an unknown cost, blocks the row.
+- A retail price below card-fee break-even, or an unknown cost, blocks the row (see **Break-even**).
 - A change of more than 30%, or an old price of 0, needs a confirm. A first-time add is exempt.
 - A TLD that Enom no longer offers is proposed for disable, with a confirm.
 - A built-in blocklist (adult, gambling, regulated, political or religious, residency and verification TLDs, `*.pro`, IDN `xn--`, and any TLD costing more than 200 USD at Enom) is never added. You can add more TLDs to it in the settings.
 - Enom prices are USD. If your default currency is not USD, prices are converted with the FOSSBilling USD rate shown in the preview. Without a USD rate the sync refuses.
 
+## Break-even
+
+Card payments cost a fixed fee plus a percentage, so a price just above the Enom cost can still lose money. The price sync and the margin check use:
+
+`break_even_usd = (cost + fixed fee) / (1 − percent / 100)`, rounded up to the next cent.
+
+The defaults are a **0.36 USD** fixed fee and **3.95%**. Change both on the price sync settings page (fixed fee 0–5 USD, percent 0–15) to match your payment provider.
+
+- **Preview and Apply** check register, renew and transfer separately. A field below break-even, or with an unknown cost, blocks the row.
+- **Margin check** (on the price sync page, or together with the preview) compares the selling price of every **active** Enom TLD in FOSSBilling with its Enom cost and break-even, including TLDs whose price would not change. Each TLD is `below`, `no_cost` or `ok`. A TLD with any field below break-even is `below`, even if another field has no cost. Rows below break-even are listed first, and the table can be downloaded as CSV. The `.ae` family is excluded. The check only reads; it never changes a price.
+- **Daily cron** records how many active TLDs are below break-even. When there is at least one, it sends one staff email for that run.
+- **Free domain TLDs** still compare the cap with the Enom **cost**, not with break-even.
+
 ## Free domain TLDs (optional)
 
-Off until an administrator turns it on, on the price sync page. It calculates which TLDs can be given free with hosting, instead of ticking them by hand.
+Off by default. On the price sync page, enter 1 to 20 hosting product IDs separated by commas or spaces before enabling free TLDs. No products are preselected. Upgrades keep the IDs you already saved.
 
 - A TLD is eligible when Enom's one-year cost for register, renew and transfer are all present and at or under a cap you set in USD.
 - Left out automatically: TLDs that need residency, local presence or an ID number; TLDs with a poor abuse reputation; the blocklist above; the `.ae` family; TLDs with a minimum term above one year; premium price rows; and anything on your own exclusion list.

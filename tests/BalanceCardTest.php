@@ -165,7 +165,7 @@ final class BalanceCardTest extends TestCase
             }
             self::assertStringContainsString("checkPermissions('enombalance', 'manage')", $method, (string) $name);
         }
-        self::assertSame(12, substr_count($api, "checkPermissions('enombalance', 'manage')"));
+        self::assertSame(13, substr_count($api, "checkPermissions('enombalance', 'manage')"));
         self::assertMatchesRegularExpression("/function card\(\): array\s*\{\s*\\\$this->checkPermissions\('enombalance', 'manage'\);/", $api);
         self::assertStringContainsString("checkPermissionsAndThrowException('enombalance', 'manage')", $service);
         self::assertStringNotContainsString("method_exists(\$staff, 'checkPermissions')", $service);

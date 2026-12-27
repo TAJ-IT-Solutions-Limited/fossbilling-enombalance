@@ -33,6 +33,16 @@ if ($sampleUnknown !== ['link']) {
     fwrite(STDERR, "the checker did not reject |link\n");
     exit(1);
 }
+$sampleScript = twig_unknown("<script>var v = function (x) { if (x) { return new Blob([x]); } };</script><label>Card fee fixed (USD)</label> a || b", $filters, $functions);
+if ($sampleScript !== []) {
+    fwrite(STDERR, "the checker read JavaScript or label text as Twig\n");
+    exit(1);
+}
+$sampleFunction = twig_unknown("{% if x %}{{ secret_fn(1) }}{% endif %}", $filters, $functions);
+if ($sampleFunction !== ['secret_fn']) {
+    fwrite(STDERR, "the checker did not reject an unknown function inside Twig\n");
+    exit(1);
+}
 $sampleKnown = twig_unknown("{{ 'extension/settings/enombalance'|url }} {{ card.title }}", $filters, $functions);
 if ($sampleKnown !== []) {
     fwrite(STDERR, "the checker rejected a 0.8.9 filter\n");
@@ -73,6 +83,12 @@ echo "twig names match FOSSBilling 0.8.9\n";
  */
 function twig_unknown(string $source, array $filters, array $functions): array
 {
+    // Only Twig expressions and tags are checked. Inline JavaScript, HTML and label text
+    // ("Card fee fixed (USD)") are not Twig and must not count as filter or function names.
+    if (preg_match_all('/\{\{.*?\}\}|\{%.*?%\}/s', $source, $blocks) === false) {
+        return ['unreadable'];
+    }
+    $source = implode("\n", $blocks[0]);
     $unknown = [];
     if (preg_match_all('/\|([A-Za-z_][A-Za-z0-9_]*)/', $source, $found) === false) {
         return ['unreadable'];

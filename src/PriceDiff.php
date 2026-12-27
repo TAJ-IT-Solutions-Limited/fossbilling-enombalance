@@ -28,8 +28,14 @@ final class PriceDiff
      * @param int $registrarId the Enom TldRegistrar id the rows are written to
      * @return array{rows: list<array<string, mixed>>, summary: array<string, int>, fingerprint: string, currency: array{code: string, rate: float}}
      */
-    public static function build(array $enom, array $billing, array $currency, array $extraBlocklist = [], int $registrarId = 0): array
+    /**
+     * @param array{fixed: float, percent: float} $cardFee
+     */
+    public static function build(array $enom, array $billing, array $currency, array $extraBlocklist = [], int $registrarId = 0, array $cardFee = []): array
     {
+        if ($cardFee === []) {
+            $cardFee = CardFeeBreakEven::defaults();
+        }
         $rows = [];
         $unchanged = 0;
         $byTld = [];
@@ -41,7 +47,7 @@ final class PriceDiff
             if (PriceRules::isAeFamily($name) || !$current['enom']) {
                 continue;
             }
-            $row = self::existing($name, $current, $enom[$name] ?? null, $currency, $extraBlocklist);
+            $row = self::existing($name, $current, $enom[$name] ?? null, $currency, $extraBlocklist, $cardFee);
             if ($row === null) {
                 ++$unchanged;
                 continue;
@@ -63,7 +69,7 @@ final class PriceDiff
             if (!$offer['enabled']['register']) {
                 continue;
             }
-            $rows[] = self::added($name, $offer, $currency, $extraBlocklist);
+            $rows[] = self::added($name, $offer, $currency, $extraBlocklist, $cardFee);
         }
 
         usort($rows, static fn (array $a, array $b): int => [$a['tld']] <=> [$b['tld']]);
@@ -92,7 +98,10 @@ final class PriceDiff
      * @param list<string> $extra
      * @return array<string, mixed>|null
      */
-    private static function existing(string $name, array $current, ?array $offer, array $currency, array $extra): ?array
+    /**
+     * @param array{fixed: float, percent: float} $cardFee
+     */
+    private static function existing(string $name, array $current, ?array $offer, array $currency, array $extra, array $cardFee): ?array
     {
         if ($offer === null || !$offer['enabled']['register']) {
             if (!$current['active']) {
@@ -132,7 +141,7 @@ final class PriceDiff
             return null;
         }
 
-        $reasons = array_merge(self::safety($offer), self::unusable($offer, $currency));
+        $reasons = array_merge(self::safety($offer, $cardFee), self::unusable($offer, $currency));
         if ($block !== null) {
             $reasons[] = $block;
         }
@@ -165,13 +174,16 @@ final class PriceDiff
      * @param list<string> $extra
      * @return array<string, mixed>
      */
-    private static function added(string $name, array $offer, array $currency, array $extra): array
+    /**
+     * @param array{fixed: float, percent: float} $cardFee
+     */
+    private static function added(string $name, array $offer, array $currency, array $extra, array $cardFee): array
     {
         $empty = self::emptyRetail($offer);
         if ($empty !== null) {
             return self::row($name, 'skip', self::BLOCKED, [$empty]);
         }
-        $reasons = array_merge(self::safety($offer), self::unusable($offer, $currency));
+        $reasons = array_merge(self::safety($offer, $cardFee), self::unusable($offer, $currency));
         $block = PriceRules::blockReason($name, self::maxCost($offer), $extra);
         if ($block !== null) {
             $reasons[] = $block;
@@ -213,7 +225,12 @@ final class PriceDiff
      * @param array<string, mixed> $offer
      * @return list<string>
      */
-    private static function safety(array $offer): array
+    /**
+     * @param array<string, mixed> $offer
+     * @param array{fixed: float, percent: float} $cardFee
+     * @return list<string>
+     */
+    private static function safety(array $offer, array $cardFee): array
     {
         $reasons = [];
         foreach (PriceSource::FIELDS as $field) {
@@ -221,8 +238,11 @@ final class PriceDiff
             $retail = (float) $offer['retail'][$field];
             if ($cost === null) {
                 $reasons[] = 'Enom ' . $field . ' cost is unknown';
-            } elseif ($retail < $cost) {
-                $reasons[] = 'Retail ' . $field . ' is below cost (' . number_format($retail, 2, '.', '') . ' < ' . number_format($cost, 2, '.', '') . ' USD)';
+                continue;
+            }
+            $below = CardFeeBreakEven::belowReason($field, $retail, (float) $cost, $cardFee['fixed'], $cardFee['percent']);
+            if ($below !== null) {
+                $reasons[] = $below;
             }
         }
 

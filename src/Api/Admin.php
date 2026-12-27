@@ -80,12 +80,34 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         $this->checkPermissions('enombalance', 'manage_settings');
         $this->requireCsrf();
         $extra = \Box\Mod\Enombalance\PriceRules::parseExtra((string) ($data['blocklist_extra'] ?? ''));
+        $fixed = \Box\Mod\Enombalance\CardFeeBreakEven::parseFixed($data['card_fee_fixed_usd'] ?? null);
+        $percent = \Box\Mod\Enombalance\CardFeeBreakEven::parsePercent($data['card_fee_percent'] ?? null);
+        if ($fixed === null) {
+            throw new \FOSSBilling\InformationException('Card fee fixed amount must be from 0 to 5 USD');
+        }
+        if ($percent === null) {
+            throw new \FOSSBilling\InformationException('Card fee percent must be from 0 to 15');
+        }
         $this->saveConfig([
             'pricing_auto_apply' => !empty($data['auto_apply']) ? '1' : '0',
             'pricing_blocklist_extra' => implode(' ', $extra),
+            'card_fee_fixed_usd' => number_format($fixed, 2, '.', ''),
+            'card_fee_percent' => number_format($percent, 2, '.', ''),
         ]);
 
         return true;
+    }
+
+    /**
+     * Read-only: active Enom TLD selling prices vs cost and break-even.
+     *
+     * @return array<string, mixed>
+     */
+    public function pricing_margin_check(): array
+    {
+        $this->checkPermissions('enombalance', 'manage');
+
+        return $this->getService()->pricingMarginCheck();
     }
 
     /**
@@ -110,17 +132,25 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         if ($cap === null) {
             throw new \FOSSBilling\InformationException('The cap must be a USD amount from 0.01 to 200.00');
         }
-        $ids = \Box\Mod\Enombalance\FreeTlds::parseProductIds((string) ($data['product_ids'] ?? '2, 3, 4'));
+        $enabled = !empty($data['enabled']);
+        $rawIds = trim((string) ($data['product_ids'] ?? ''));
+        if ($enabled && $rawIds === '') {
+            throw new \FOSSBilling\InformationException('Enter at least one hosting product ID before enabling free TLDs.');
+        }
+        $ids = $rawIds === '' ? [] : \Box\Mod\Enombalance\FreeTlds::parseProductIds($rawIds);
         if ($ids === null) {
-            throw new \FOSSBilling\InformationException('Product ids must be one to twenty positive numbers, such as 2, 3, 4');
+            throw new \FOSSBilling\InformationException('Enter up to 20 hosting product IDs as positive whole numbers.');
         }
         $exclude = \Box\Mod\Enombalance\PriceRules::parseExtra((string) ($data['exclude'] ?? ''));
-        $this->saveConfig([
-            'free_tlds_enabled' => !empty($data['enabled']) ? '1' : '0',
+        $settings = [
+            'free_tlds_enabled' => $enabled ? '1' : '0',
             'free_tlds_cap' => number_format($cap, 2, '.', ''),
-            'free_tlds_products' => implode(', ', $ids),
             'free_tlds_exclude' => implode(' ', $exclude),
-        ]);
+        ];
+        if (isset($data['product_ids'])) {
+            $settings['free_tlds_products'] = implode(', ', $ids);
+        }
+        $this->saveConfig($settings);
         $this->getService()->forgetFreeTlds();
 
         return true;
