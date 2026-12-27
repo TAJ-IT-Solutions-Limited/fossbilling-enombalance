@@ -8,6 +8,7 @@
 - New settings for the card fee: fixed amount (default 0.36 USD, 0–5) and percent (default 3.95, 0–15).
 - Margin check: compares every active Enom TLD's selling price with its cost and break-even. It is on the price sync page, with a CSV download, and is available as the admin API `pricing_margin_check`. It runs from the same Enom read as the preview.
 - Daily cron: records the number of active TLDs below break-even and sends one staff email when there is at least one.
+- `author_url` points to the TAJHOST FOSSBilling extensions page.
 
 ## 1.1.2
 
