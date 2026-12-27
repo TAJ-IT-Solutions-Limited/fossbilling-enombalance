@@ -37,14 +37,16 @@ final class PricingMarginCheck
                 $cost = is_array($offer) ? ($offer['cost'][$field] ?? null) : null;
                 $breakEven = null;
                 $status = 'ok';
-                if ($cost === null || !is_float($cost) && !is_int($cost)) {
+                if ($cost === null || $sellUsd === null || !is_float($cost) && !is_int($cost)) {
+                    // Never ok without a cost or a usable rate.
                     $status = 'no_cost';
-                    $rank = max($rank, 2);
+                    $rank = max($rank, 1);
                 } else {
                     $breakEven = CardFeeBreakEven::breakEvenUsd((float) $cost, $fees['fixed'], $fees['percent']);
                     if ($sellUsd < $breakEven) {
                         $status = 'below';
-                        $rank = max($rank, 1);
+                        // A loss outranks a missing cost, so it is never hidden.
+                        $rank = max($rank, 2);
                     }
                 }
                 $fields[$field] = [
@@ -56,8 +58,8 @@ final class PricingMarginCheck
                 ];
             }
             $rowStatus = match ($rank) {
-                2 => 'no_cost',
-                1 => 'below',
+                2 => 'below',
+                1 => 'no_cost',
                 default => 'ok',
             };
             ++$summary[$rowStatus];
@@ -75,14 +77,14 @@ final class PricingMarginCheck
     /**
      * @param array{code: string, rate: float} $currency
      */
-    public static function toUsd(float $amount, array $currency): float
+    public static function toUsd(float $amount, array $currency): ?float
     {
-        $rate = (float) $currency['rate'];
-        if ($rate <= 0.0) {
-            return $amount;
-        }
         if (strtoupper((string) $currency['code']) === 'USD') {
             return round($amount, 2);
+        }
+        $rate = (float) $currency['rate'];
+        if (!is_finite($rate) || $rate <= 0.0) {
+            return null;
         }
 
         return round($amount / $rate, 2);

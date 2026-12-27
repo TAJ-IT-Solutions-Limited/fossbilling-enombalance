@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Shared card-fee break-even for domain and SSL price checks.
+ * Card-fee break-even used by the domain price sync and the margin check.
  *
  * break_even_usd = ceil_cents((cost + fixed) / (1 − percent/100))
  */
@@ -59,16 +59,6 @@ final class CardFeeBreakEven
         }
 
         return ceil(((($costUsd + $fixedUsd) / (1.0 - $rate)) * 100.0)) / 100.0;
-    }
-
-    /**
-     * Same formula as legacy SslPriceSync (fixed 0.36, rate 0.0395) with cent rounding.
-     */
-    public static function sslLegacyBreakEven(float $costUsd): float
-    {
-        $raw = ($costUsd + self::DEFAULT_FIXED_USD) / (1.0 - 0.0395);
-
-        return ceil($raw * 100.0) / 100.0;
     }
 
     public static function belowReason(string $field, float $retailUsd, float $costUsd, float $fixedUsd, float $percent): ?string

@@ -58,15 +58,16 @@ Safety rules:
 
 ## Break-even
 
-Domain price sync and the SSL price sync (in Tajhost billing) share one card-fee formula:
+Card payments cost a fixed fee plus a percentage, so a price just above the Enom cost can still lose money. The price sync and the margin check use:
 
-`break_even_usd = ceil_cents((cost + fixed) / (1 − percent/100))`
+`break_even_usd = (cost + fixed fee) / (1 − percent / 100)`, rounded up to the next cent.
 
-Defaults: **0.36 USD** fixed fee and **3.95%** percentage (same as the legacy SSL rule `(cost + 0.36) / (1 − 0.0395)` with break-even rounded up to the next cent). You can change both on the price sync settings page (fixed 0–5 USD, percent 0–15).
+The defaults are a **0.36 USD** fixed fee and **3.95%**. Change both on the price sync settings page (fixed fee 0–5 USD, percent 0–15) to match your payment provider.
 
-- **Preview / Apply:** register, renew and transfer are checked separately. A row is blocked when Enom retail for that field is below break-even, or when the cost is unknown.
-- **Margin check:** on the price sync page, every **active** Enom TLD in FOSSBilling is compared to Enom cost and break-even (FOSSBilling selling prices, not only rows that would change). Status is `ok`, `below`, or `no_cost`. The `.ae` family is excluded. CSV download is available. The daily cron logs how many active TLDs are below break-even; when that count is greater than zero, one staff email is sent for that cron run.
-- **Free domain TLDs** still use Enom **cost** only for the cap, not break-even.
+- **Preview and Apply** check register, renew and transfer separately. A field below break-even, or with an unknown cost, blocks the row.
+- **Margin check** (on the price sync page, or together with the preview) compares the selling price of every **active** Enom TLD in FOSSBilling with its Enom cost and break-even, including TLDs whose price would not change. Each TLD is `below`, `no_cost` or `ok`. A TLD with any field below break-even is `below`, even if another field has no cost. Rows below break-even are listed first, and the table can be downloaded as CSV. The `.ae` family is excluded. The check only reads; it never changes a price.
+- **Daily cron** records how many active TLDs are below break-even. When there is at least one, it sends one staff email for that run.
+- **Free domain TLDs** still compare the cap with the Enom **cost**, not with break-even.
 
 ## Free domain TLDs (optional)
 
