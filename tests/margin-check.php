@@ -49,6 +49,30 @@ $nominal = PricingMarginCheck::build(
 );
 check($nominal['summary']['no_cost'] === 1, 'missing Enom cost is no_cost');
 
+$mixed = PricingMarginCheck::build(
+    [['id' => 6, 'tld' => 'info', 'enom' => true, 'active' => true, 'price' => ['register' => 5.0, 'renew' => 20.0, 'transfer' => 20.0]]],
+    ['info' => ['cost' => ['register' => 8.0, 'renew' => 8.0, 'transfer' => null]]],
+    $currency,
+    $fees
+);
+check($mixed['rows'][0]['status'] === 'below' && $mixed['summary']['below'] === 1 && $mixed['summary']['no_cost'] === 0, 'below wins over no_cost on the same row');
+check($mixed['rows'][0]['fields']['transfer']['status'] === 'no_cost', 'transfer field still shows no_cost');
+
+$aed = PricingMarginCheck::build(
+    [['id' => 7, 'tld' => 'co', 'enom' => true, 'active' => true, 'price' => ['register' => 36.73, 'renew' => 36.73, 'transfer' => 36.73]]],
+    ['co' => ['cost' => ['register' => 9.0, 'renew' => 9.0, 'transfer' => 9.0]]],
+    ['code' => 'AED', 'rate' => 3.6725],
+    $fees
+);
+check($aed['rows'][0]['status'] === 'ok' && $aed['rows'][0]['fields']['register']['sell_usd'] === 10.0, 'non-USD selling price converted with the rate');
+$norate = PricingMarginCheck::build(
+    [['id' => 8, 'tld' => 'co', 'enom' => true, 'active' => true, 'price' => ['register' => 99.0, 'renew' => 99.0, 'transfer' => 99.0]]],
+    ['co' => ['cost' => ['register' => 9.0, 'renew' => 9.0, 'transfer' => 9.0]]],
+    ['code' => 'AED', 'rate' => 0.0],
+    $fees
+);
+check($norate['rows'][0]['status'] === 'no_cost', 'non-USD without a usable rate is never ok');
+
 if ($failed > 0) {
     fwrite(STDERR, "$failed failed\n");
     exit(1);

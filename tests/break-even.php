@@ -22,9 +22,13 @@ function check(bool $ok, string $label): void
 }
 
 $cost = 10.0;
-$legacy = CardFeeBreakEven::sslLegacyBreakEven($cost);
-$shared = CardFeeBreakEven::breakEvenUsd($cost, 0.36, 3.95);
-check($legacy === $shared, 'defaults match legacy SSL break-even formula with cent rounding');
+$formula = ceil((($cost + 0.36) / (1 - 0.0395)) * 100) / 100;
+$shared = CardFeeBreakEven::breakEvenUsd($cost, CardFeeBreakEven::DEFAULT_FIXED_USD, CardFeeBreakEven::DEFAULT_PERCENT);
+check($formula === $shared, 'defaults equal (cost + 0.36) / (1 - 0.0395) rounded up to the cent');
+foreach ([0.0, 0.01, 7.99, 8.88, 12.5, 49.99, 199.99] as $c) {
+    $f = ceil((($c + 0.36) / (1 - 0.0395)) * 100) / 100;
+    check(CardFeeBreakEven::breakEvenUsd($c, 0.36, 3.95) === $f, 'formula matches for cost ' . $c);
+}
 check($shared === 10.79, 'break-even rounds up to the cent (cost 10)');
 
 check(CardFeeBreakEven::parseFixed('0.36') === 0.36, 'parse fixed default range');
