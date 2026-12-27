@@ -272,8 +272,24 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     public function pricingMarginCheck(): array
     {
         $this->assertPricingManage();
+        $preview = $this->runPreview(true);
+        if (empty($preview['ok'])) {
+            return ['ok' => false, 'error' => (string) ($preview['error'] ?? 'Could not read Enom prices')];
+        }
 
-        return $this->runMarginCheck();
+        return $preview['margin'];
+    }
+
+    /**
+     * Preview and margin check from one Enom read. Writes nothing.
+     *
+     * @return array<string, mixed>
+     */
+    public function pricingPreviewWithMargin(): array
+    {
+        $this->assertPricingManage();
+
+        return $this->runPreview(true);
     }
 
     /**
@@ -330,7 +346,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
                     return;
                 }
                 $autoApply = $this->pricingSettings()['auto_apply'];
-                $preview = $this->runPreview();
+                $preview = $this->runPreview(true);
                 $result = null;
                 if (!empty($preview['ok']) && $autoApply) {
                     $result = $this->applyPreview($preview, [], 'cron', null);
@@ -338,7 +354,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
                 if (!empty($preview['ok'])) {
                     $this->markFreeTldsAfterSync();
                 }
-                $margin = $this->runMarginCheck();
+                $margin = $preview['margin'] ?? ['ok' => false];
                 $belowActive = !empty($margin['ok']) ? (int) ($margin['summary']['below'] ?? 0) : 0;
                 if ($belowActive > 0) {
                     $this->notifyPricingMargin($belowActive);
@@ -436,7 +452,7 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
     /**
      * @return array<string, mixed>
      */
-    private function runPreview(): array
+    private function runPreview(bool $withMargin = false): array
     {
         try {
             $registrar = $this->di['db']->findOne('TldRegistrar', 'registrar = ?', ['Enom']);
@@ -474,54 +490,14 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
 
         $fees = $this->cardFeeSettings();
         $diff = PriceDiff::build($read['rows'], $billing, $currency, $extra, (int) $registrar->id, $fees);
-
-        return ['ok' => true, 'generated_at' => $this->now(), 'registrar_id' => (int) $registrar->id, 'cost_lookups' => $read['cost_lookups'] ?? 0] + $diff;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function runMarginCheck(): array
-    {
-        try {
-            $registrar = $this->di['db']->findOne('TldRegistrar', 'registrar = ?', ['Enom']);
-        } catch (\Throwable $e) {
-            $registrar = null;
-        }
-        if (!is_object($registrar)) {
-            return ['ok' => false, 'error' => 'The Enom registrar is not configured in FOSSBilling'];
-        }
-        try {
-            $currency = $this->pricingCurrency();
-        } catch (\FOSSBilling\InformationException $e) {
-            return ['ok' => false, 'error' => $e->getMessage()];
-        }
-        try {
-            $adapter = $this->di['mod_service']('servicedomain')->registrarGetRegistrarAdapter($registrar);
-        } catch (\Throwable $e) {
-            return ['ok' => false, 'error' => 'Could not load the Enom registrar'];
+        $now = $this->now();
+        $out = ['ok' => true, 'generated_at' => $now, 'registrar_id' => (int) $registrar->id, 'cost_lookups' => $read['cost_lookups'] ?? 0] + $diff;
+        if ($withMargin) {
+            $out['margin'] = ['ok' => true, 'generated_at' => $now, 'currency' => $currency, 'cost_lookups' => $read['cost_lookups'] ?? 0]
+                + PricingMarginCheck::build($billing, $read['rows'], $currency, $fees);
         }
 
-        $billing = $this->billingTlds((int) $registrar->id);
-        $needsCost = static function (string $tld) use ($billing, $registrar): bool {
-            foreach ($billing as $row) {
-                if (!$row['active'] || !$row['enom']) {
-                    continue;
-                }
-                if (PriceRules::normalize((string) $row['tld']) === $tld) {
-                    return true;
-                }
-            }
-
-            return false;
-        };
-        $read = (new PriceSource())->read($adapter, $needsCost);
-        if (empty($read['ok'])) {
-            return ['ok' => false, 'error' => (string) ($read['error'] ?? 'Could not read Enom prices')];
-        }
-        $built = PricingMarginCheck::build($billing, $read['rows'], $currency, $this->cardFeeSettings());
-
-        return ['ok' => true, 'generated_at' => $this->now(), 'currency' => $currency, 'cost_lookups' => $read['cost_lookups'] ?? 0] + $built;
+        return $out;
     }
 
     private function notifyPricingMargin(int $belowCount): void

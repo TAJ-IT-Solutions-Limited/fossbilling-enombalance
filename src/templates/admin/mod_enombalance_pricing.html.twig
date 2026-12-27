@@ -72,7 +72,15 @@
     {% endif %}
 {% endif %}
 
-{% if margin_check is defined %}
+{% if margin_check is not defined or margin_check is null %}
+<div class="card mb-3" lang="en" id="enom-margin-check">
+    <div class="card-header"><h3 class="card-title mb-0">Margin check</h3></div>
+    <div class="card-body">
+        <p class="text-muted">Compares the selling price of every active Enom TLD with its Enom cost and card-fee break-even. It reads every Enom price, so it runs only when you ask. Running the preview runs it too, from the same read.</p>
+        <a class="btn btn-outline-primary" href="{{ 'enombalance/pricing'|url }}?margin=1">Run margin check</a>
+    </div>
+</div>
+{% else %}
 <div class="card mb-3" lang="en" id="enom-margin-check">
     <div class="card-header d-flex justify-content-between align-items-center">
         <h3 class="card-title mb-0">Margin check</h3>
@@ -107,7 +115,7 @@
                         <td>.{{ row.tld }}</td>
                         <td>{{ row.status }}</td>
                         {% for field in ['register', 'renew', 'transfer'] %}
-                        <td>{{ row.fields[field].sell|number_format(2, '.', '') }}{% if margin_check.currency.code != 'USD' %} ({{ row.fields[field].sell_usd|number_format(2, '.', '') }} USD){% endif %}</td>
+                        <td>{{ row.fields[field].sell|number_format(2, '.', '') }}{% if margin_check.currency.code != 'USD' %} ({% if row.fields[field].sell_usd is null %}—{% else %}{{ row.fields[field].sell_usd|number_format(2, '.', '') }}{% endif %} USD){% endif %}</td>
                         <td>{% if row.fields[field].cost is null %}—{% else %}{{ row.fields[field].cost|number_format(2, '.', '') }}{% endif %}</td>
                         <td>{% if row.fields[field].break_even is null %}—{% else %}{{ row.fields[field].break_even|number_format(2, '.', '') }}{% endif %}</td>
                         {% endfor %}
@@ -128,20 +136,21 @@
                 var data = JSON.parse(el.textContent || '{}');
                 if (!data.rows) return;
                 var lines = ['tld,status,register_sell_usd,register_cost_usd,register_break_even,renew_sell_usd,renew_cost_usd,renew_break_even,transfer_sell_usd,transfer_cost_usd,transfer_break_even'];
+                var v = function (x) { return x === null || x === undefined ? '' : x; };
                 data.rows.forEach(function (row) {
                     var f = row.fields;
                     lines.push([
                         row.tld,
                         row.status,
-                        f.register.sell_usd,
-                        f.register.cost === null ? '' : f.register.cost,
-                        f.register.break_even === null ? '' : f.register.break_even,
-                        f.renew.sell_usd,
-                        f.renew.cost === null ? '' : f.renew.cost,
-                        f.renew.break_even === null ? '' : f.renew.break_even,
-                        f.transfer.sell_usd,
-                        f.transfer.cost === null ? '' : f.transfer.cost,
-                        f.transfer.break_even === null ? '' : f.transfer.break_even,
+                        v(f.register.sell_usd),
+                        v(f.register.cost),
+                        v(f.register.break_even),
+                        v(f.renew.sell_usd),
+                        v(f.renew.cost),
+                        v(f.renew.break_even),
+                        v(f.transfer.sell_usd),
+                        v(f.transfer.cost),
+                        v(f.transfer.break_even),
                     ].join(','));
                 });
                 var blob = new Blob([lines.join('\n')], {type: 'text/csv'});
