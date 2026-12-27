@@ -787,7 +787,10 @@ check($result['applied'] === 3 && $result['held'] === 1, 'apply with the session
 check(array_unique(array_column($dbApi->audit, ':admin')) === [42], 'the API passes the admin id');
 $diApi['request'] = $request([], ['X-CSRF-TOKEN' => 'session-token']);
 check($api->pricing_update_settings(['auto_apply' => '1', 'blocklist_extra' => 'Shop bad!x']) === true, 'settings save with the CSRF header');
-check($saved === ['low_balance_threshold' => '25', 'pricing_auto_apply' => '1', 'pricing_blocklist_extra' => 'shop', 'ext' => 'mod_enombalance'], 'pricing settings keep the balance threshold');
+check($saved === ['low_balance_threshold' => '25', 'pricing_auto_apply' => '1', 'pricing_blocklist_extra' => 'shop', 'card_fee_fixed_usd' => '0.36', 'card_fee_percent' => '3.95', 'ext' => 'mod_enombalance'], 'pricing settings keep the balance threshold and default card fees');
+check(throws(static fn () => $api->pricing_update_settings(['card_fee_fixed_usd' => '5.01']), 'Card fee fixed amount must be from 0 to 5 USD'), 'fixed card fee above 5 is refused');
+check(throws(static fn () => $api->pricing_update_settings(['card_fee_percent' => '-1']), 'Card fee percent must be from 0 to 15'), 'negative card fee percent is refused');
+check(throws(static fn () => $api->pricing_update_settings(['card_fee_percent' => 'abc']), 'Card fee percent must be from 0 to 15'), 'non-numeric card fee percent is refused');
 $diApi['request'] = $request([], [], (string) json_encode(['CSRFToken' => 'nope']));
 check(throws(static fn () => $api->pricing_update_settings(['auto_apply' => '1']), 'CSRF token invalid', 403), 'settings without a valid CSRF token are refused');
 $diApi['mod_service']('staff')->allow = false;
