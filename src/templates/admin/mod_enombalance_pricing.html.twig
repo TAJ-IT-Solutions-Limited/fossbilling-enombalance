@@ -209,9 +209,9 @@
             </div>
             <label for="free_tlds_cap">Cap, USD</label>
             <input id="free_tlds_cap" class="form-control mb-2" name="cap" value="{{ free_tld_settings.cap|number_format(2, '.', '') }}" inputmode="decimal">
-            <label for="free_tlds_products">Hosting product ids</label>
-            <input id="free_tlds_products" class="form-control mb-2" name="product_ids" value="{{ free_tld_settings.product_ids_text }}">
-            <p class="text-muted">Default 2, 3, 4 is Silver, Gold and Platinum only where those ids are those products. A product that is not hosting is refused and nothing is written.</p>
+            <label for="free_tlds_products">Hosting product IDs</label>
+            <input id="free_tlds_products" class="form-control mb-2" name="product_ids" value="{{ free_tld_settings.product_ids_text }}" aria-describedby="free_tlds_products_hint">
+            <p id="free_tlds_products_hint" class="text-muted">Enter 1 to 20 hosting product IDs separated by commas or spaces before enabling free TLDs. No products are selected by default.</p>
             <label for="free_tlds_exclude">Never offer these TLDs</label>
             <textarea id="free_tlds_exclude" class="form-control" name="exclude" rows="3">{{ free_tld_settings.exclude_text }}</textarea>
             <p class="text-muted">Spaces or commas. This is separate from the price-sync blocklist.</p>

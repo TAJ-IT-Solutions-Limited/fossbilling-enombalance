@@ -20,9 +20,6 @@ final class FreeTlds
 
     public const DEFAULT_CAP = 20.0;
 
-    /** @var list<int> */
-    public const DEFAULT_PRODUCT_IDS = [2, 3, 4];
-
     /**
      * Parents that need more than a normal contact: local presence, nexus, or an identity
      * number. Taken from the price-sync residency list. .de stays off this list: DENIC does

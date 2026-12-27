@@ -71,7 +71,7 @@ The defaults are a **0.36 USD** fixed fee and **3.95%**. Change both on the pric
 
 ## Free domain TLDs (optional)
 
-Off until an administrator turns it on, on the price sync page. It calculates which TLDs can be given free with hosting, instead of ticking them by hand.
+Off by default. On the price sync page, enter 1 to 20 hosting product IDs separated by commas or spaces before enabling free TLDs. No products are preselected. Upgrades keep the IDs you already saved.
 
 - A TLD is eligible when Enom's one-year cost for register, renew and transfer are all present and at or under a cap you set in USD.
 - Left out automatically: TLDs that need residency, local presence or an ID number; TLDs with a poor abuse reputation; the blocklist above; the `.ae` family; TLDs with a minimum term above one year; premium price rows; and anything on your own exclusion list.

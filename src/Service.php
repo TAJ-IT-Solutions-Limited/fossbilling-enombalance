@@ -226,13 +226,10 @@ class Service implements InjectionAwareInterface, WidgetProviderInterface
         $config = $this->di['mod_config']('enombalance') ?: [];
         $cap = FreeTlds::parseCap($config['free_tlds_cap'] ?? null) ?? FreeTlds::DEFAULT_CAP;
         $exclude = PriceRules::parseExtra((string) ($config['free_tlds_exclude'] ?? ''));
-        $ids = FreeTlds::parseProductIds((string) ($config['free_tlds_products'] ?? ''));
-        if ($ids === null) {
-            $ids = FreeTlds::DEFAULT_PRODUCT_IDS;
-        }
+        $ids = FreeTlds::parseProductIds((string) ($config['free_tlds_products'] ?? '')) ?? [];
 
         return [
-            'enabled' => !empty($config['free_tlds_enabled']),
+            'enabled' => $ids !== [] && !empty($config['free_tlds_enabled']),
             'cap' => $cap,
             'exclude' => $exclude,
             'exclude_text' => implode(' ', $exclude),

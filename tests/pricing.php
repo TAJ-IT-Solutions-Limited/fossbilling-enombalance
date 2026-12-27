@@ -791,6 +791,28 @@ check($saved === ['low_balance_threshold' => '25', 'pricing_auto_apply' => '1', 
 check(throws(static fn () => $api->pricing_update_settings(['card_fee_fixed_usd' => '5.01']), 'Card fee fixed amount must be from 0 to 5 USD'), 'fixed card fee above 5 is refused');
 check(throws(static fn () => $api->pricing_update_settings(['card_fee_percent' => '-1']), 'Card fee percent must be from 0 to 15'), 'negative card fee percent is refused');
 check(throws(static fn () => $api->pricing_update_settings(['card_fee_percent' => 'abc']), 'Card fee percent must be from 0 to 15'), 'non-numeric card fee percent is refused');
+
+$defaults = $api->free_tlds_settings();
+check(!$defaults['enabled'] && $defaults['product_ids'] === [] && $defaults['product_ids_text'] === '', 'a fresh install has no selected hosting products');
+$before = $saved;
+foreach ([[], ['product_ids' => ''], ['product_ids' => '   ']] as $input) {
+    check(throws(static fn () => $api->free_tlds_update_settings(['enabled' => '1'] + $input), 'Enter at least one hosting product ID'), 'enabling free TLDs requires explicit hosting product IDs');
+}
+check(throws(static fn () => $api->free_tlds_update_settings(['enabled' => '1', 'product_ids' => '7, bad']), 'positive whole numbers'), 'invalid product IDs are refused');
+check($saved === $before, 'refused product selections leave the configuration untouched');
+check($api->free_tlds_update_settings(['product_ids' => '']) && $saved['free_tlds_enabled'] === '0' && $saved['free_tlds_products'] === '', 'an empty selection can be saved while off');
+check($api->free_tlds_update_settings(['enabled' => '1', 'product_ids' => '17, 42']) && $saved['free_tlds_enabled'] === '1' && $saved['free_tlds_products'] === '17, 42', 'explicit product IDs enable free TLDs');
+
+$diApi['mod_config'] = static fn (string $module): array => ['free_tlds_products' => '17,42', 'free_tlds_enabled' => '1'];
+$existing = $api->free_tlds_settings();
+check($existing['enabled'] && $existing['product_ids'] === [17, 42], 'an existing install reads its saved IDs');
+check($api->pricing_update_settings([]) && $saved['free_tlds_products'] === '17,42', 'saving price settings preserves the original free_tlds_products value');
+check($api->free_tlds_update_settings(['enabled' => '0']) && $saved['free_tlds_products'] === '17,42', 'disabling without submitting IDs preserves the original selection');
+foreach (['', '7, bad'] as $invalid) {
+    $diApi['mod_config'] = static fn (string $module): array => ['free_tlds_enabled' => '1', 'free_tlds_products' => $invalid];
+    check(!$api->free_tlds_settings()['enabled'] && !empty($svcApi->recalculateFreeTlds(false)['skipped']), 'an old enabled flag without valid IDs cannot trigger recalculation');
+}
+
 $diApi['request'] = $request([], [], (string) json_encode(['CSRFToken' => 'nope']));
 check(throws(static fn () => $api->pricing_update_settings(['auto_apply' => '1']), 'CSRF token invalid', 403), 'settings without a valid CSRF token are refused');
 $diApi['mod_service']('staff')->allow = false;

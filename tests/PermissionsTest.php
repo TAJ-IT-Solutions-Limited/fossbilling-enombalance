@@ -3,11 +3,7 @@
 declare(strict_types=1);
 
 namespace FOSSBilling {
-    if (!class_exists(Exception::class)) {
-        class Exception extends \Exception
-        {
-        }
-    }
+    require_once __DIR__ . '/fixtures/FossBilling.php';
 
     if (!class_exists(InformationException::class)) {
         class InformationException extends Exception
@@ -89,7 +85,18 @@ namespace Box\Mod\Enombalance\Tests {
          */
         public static function load(string $po): array
         {
-            preg_match_all('/^msgid "(.*)"\R^msgstr "(.*)"$/m', (string) file_get_contents($po), $m, PREG_SET_ORDER);
+            return self::parse((string) file_get_contents($po));
+        }
+
+        /**
+         * Accepts LF and CRLF files, as a Windows checkout produces either.
+         *
+         * @return array<string, string>
+         */
+        public static function parse(string $text): array
+        {
+            $text = str_replace(["\r\n", "\r"], "\n", $text);
+            preg_match_all('/^msgid "(.*)"\n^msgstr "(.*)"$/m', $text, $m, PREG_SET_ORDER);
             $entries = [];
             foreach ($m as [, $id, $str]) {
                 if ($id !== '') {
@@ -213,6 +220,17 @@ namespace Box\Mod\Enombalance {
             self::assertStringStartsWith('يسمح للموظف', $metadata['manage']['description']);
             $html = self::renderGroupEditor([]);
             self::assertStringContainsString('عرض رصيد Enom والأسعار', $html);
+        }
+
+        public function testTheCatalogueReadsLfAndCrlfTheSame(): void
+        {
+            $lf = (string) file_get_contents(dirname(__DIR__) . '/src/locale/ar_SA.po');
+            $lf = str_replace("\r\n", "\n", $lf);
+            $crlf = str_replace("\n", "\r\n", $lf);
+            $fromLf = Catalogue::parse($lf);
+
+            self::assertNotSame([], $fromLf);
+            self::assertSame($fromLf, Catalogue::parse($crlf));
         }
 
         /**

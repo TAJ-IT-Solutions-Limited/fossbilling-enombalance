@@ -132,17 +132,25 @@ class Admin extends \FOSSBilling\Api\AbstractApi
         if ($cap === null) {
             throw new \FOSSBilling\InformationException('The cap must be a USD amount from 0.01 to 200.00');
         }
-        $ids = \Box\Mod\Enombalance\FreeTlds::parseProductIds((string) ($data['product_ids'] ?? '2, 3, 4'));
+        $enabled = !empty($data['enabled']);
+        $rawIds = trim((string) ($data['product_ids'] ?? ''));
+        if ($enabled && $rawIds === '') {
+            throw new \FOSSBilling\InformationException('Enter at least one hosting product ID before enabling free TLDs.');
+        }
+        $ids = $rawIds === '' ? [] : \Box\Mod\Enombalance\FreeTlds::parseProductIds($rawIds);
         if ($ids === null) {
-            throw new \FOSSBilling\InformationException('Product ids must be one to twenty positive numbers, such as 2, 3, 4');
+            throw new \FOSSBilling\InformationException('Enter up to 20 hosting product IDs as positive whole numbers.');
         }
         $exclude = \Box\Mod\Enombalance\PriceRules::parseExtra((string) ($data['exclude'] ?? ''));
-        $this->saveConfig([
-            'free_tlds_enabled' => !empty($data['enabled']) ? '1' : '0',
+        $settings = [
+            'free_tlds_enabled' => $enabled ? '1' : '0',
             'free_tlds_cap' => number_format($cap, 2, '.', ''),
-            'free_tlds_products' => implode(', ', $ids),
             'free_tlds_exclude' => implode(' ', $exclude),
-        ]);
+        ];
+        if (isset($data['product_ids'])) {
+            $settings['free_tlds_products'] = implode(', ', $ids);
+        }
+        $this->saveConfig($settings);
         $this->getService()->forgetFreeTlds();
 
         return true;

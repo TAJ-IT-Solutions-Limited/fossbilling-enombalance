@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.2', '8.3', '8.4']
+        php: ['8.3', '8.4']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
@@ -32,6 +32,8 @@ jobs:
       - name: Reject Twig names FOSSBilling 0.8.9 does not register
         run: php tests/twig-filters.php
       - run: php tests/pricing.php
+      - run: php tests/break-even.php
+      - run: php tests/margin-check.php
       - run: php tests/free-tlds.php
       - run: php tests/free-tlds-public.php
       - name: Install the locked test dependencies
@@ -68,7 +70,13 @@ jobs:
         env:
           ENOMBALANCE_TEST_MYSQL_DSN: mysql:host=127.0.0.1;port=3306;dbname=enombalance_test
           ENOMBALANCE_TEST_MYSQL_USER: root
-        run: php tests/mysql-guard.php | tee mysql.log && ! grep -q '^skipped' mysql.log
+        run: |
+          rc=0
+          php tests/mysql-guard.php > mysql.log || rc=$?
+          cat mysql.log
+          echo "mysql-guard.php rc=$rc"
+          test "$rc" -eq 0
+          grep -qx 'all passed' mysql.log
 
   gitleaks:
     if: github.event_name != 'workflow_dispatch'
